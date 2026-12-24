@@ -4,6 +4,7 @@ import * as pdfjsLib from './vendor/pdf.min.mjs';
 import * as db from './db.js';
 import { makeZip, readZip } from './zip.js';
 import { pdfParams } from './pdfopts.js';
+import { initCommunity, PAGES } from './community.js';
 pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -13,11 +14,12 @@ const store = {
   set: (k, v) => { try { localStorage.setItem('flippdf:' + k, v); } catch {} },
 };
 
-const BUILD = 7;
+const BUILD = 8;
 const STATUS = { unread: 'Unread', reading: 'Reading', later: 'Read later', finished: 'Finished' };
 const FILTERS = { all: 'All books', reading: 'Reading now', later: 'Read later', finished: 'Finished', fav: 'Favorites' };
 const PRIORITY = { 1: 'High', 2: 'Normal', 3: 'Low' };
 
+let com = null;   // the community pages (community.js)
 const L = {
   books: new Map(), shelves: [], wish: [], marks: [],
   route: { name: 'library', key: 'all' },
@@ -149,7 +151,7 @@ async function importOne(file, wish) {
   if (L.route.name === 'shelf' && L.shelves.some((s) => s.id === L.route.key)) book.shelves.push(L.route.key);
   await db.files.put({ id: book.id, blob: file });
   await saveBook(book);
-  try { pdf.destroy(); } catch {}
+  try { pdf.loadingTask.destroy(); } catch {}
   return { book, isNew: true };
 }
 
@@ -230,7 +232,10 @@ const ICON = {
   all: 'M12 6.500C9.500 4.700 6.500 4.300 3 4.800v13.700c3.500-.5 6.500-.1 9 1.700 2.500-1.800 5.500-2.200 9-1.700V4.800c-3.500-.5-6.500-.1-9 1.700zM12 6.500v13.700', reading: 'M6.500 3.500h11v17L12 16.700 6.500 20.500z',
   later: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 7.500V12l3.200 2', finished: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM8.300 12.200l2.600 2.600 4.900-5.300',
   fav: 'M12 20S3.500 14.800 3.500 8.900A4.600 4.600 0 0 1 12 6.500a4.600 4.600 0 0 1 8.500 2.400C20.500 14.800 12 20 12 20z', wish: 'M12 3.800l2.500 5.200 5.700.8-4.100 4 1 5.700-5.100-2.700-5.100 2.700 1-5.700-4.100-4 5.700-.8z',
-  notes: 'M13 4.500H4.500v15h15V11M19.700 3.300l1 1L12.500 13l-2.300.8.8-2.300z', shelf: 'M4 19.500h16M6 19.500v-13h3v13M10.500 19.500v-15h3v15M15.300 7.500l2.800-.8 3 12.800', look: 'M19.500 14.200A8 8 0 0 1 9.800 4.500a8 8 0 1 0 9.700 9.700z',
+  notes: 'M13 4.500H4.500v15h15V11M19.700 3.300l1 1L12.500 13l-2.300.8.8-2.300z', shelf: 'M4 19.500h16M6 19.500v-13h3v13M10.500 19.500v-15h3v15M15.300 7.500l2.800-.8 3 12.800',
+  share: 'M8.300 10.700l6.900-3.900M8.300 13.300l6.900 3.900M6 9.400a2.600 2.600 0 1 0 0 5.200 2.600 2.600 0 0 0 0-5.200zM17.500 2.900a2.600 2.600 0 1 0 0 5.200 2.600 2.600 0 0 0 0-5.200zM17.500 15.900a2.600 2.600 0 1 0 0 5.200 2.600 2.600 0 0 0 0-5.200z', left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7', look2: 'M11 4.500a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM16 16l4.500 4.500',
+  discover: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM15.800 8.200l-2.300 5.300-5.300 2.300 2.300-5.300z', studio: 'M4 20l1-4.500L16.500 4l3.500 3.500L8.500 19 4 20zM14 6.500l3.500 3.500', queue: 'M4.500 6.500l1.500 1.500 2.500-3M4.500 13l1.500 1.500 2.500-3M12 7h7.500M12 13.500h7.500M4.800 19h.1M12 19.500h7.500',
+  look: 'M19.500 14.200A8 8 0 0 1 9.800 4.500a8 8 0 1 0 9.700 9.700z',
   back: 'M10 4.500H4.500v15H10M9 12h11M16 8l4 4-4 4', add: 'M12 4v11M7.500 10.500L12 15l4.500-4.500M4.500 19.500h15',
 };
 const icon = (k, n = 24) => `<svg viewBox="0 0 24 24" width="${n}" height="${n}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON[k]}"/></svg>`;
@@ -238,8 +243,10 @@ function renderSide() {
   const c = counts(), r = L.route, dark = document.body.dataset.theme === 'dark', cats = new Map();
   for (const b of L.books.values()) if (b.category) cats.set(b.category, (cats.get(b.category) || 0) + 1);
   const item = (href, ic, label, n, on) => `<a class="side-item${on ? ' on' : ''}" href="${href}"${on ? ' aria-current="page"' : ''}>${icon(ic)}<span>${esc(label)}</span>${n ? `<b>${n}</b>` : ''}</a>`;
-  $('side').innerHTML = `<div class="who"><img src="icons/icon-192.png" alt="" width="52" height="52"><div><strong>Flip PDF</strong><small>${c.all} book${c.all === 1 ? '' : 's'}${c.reading ? `, ${c.reading} open` : ''}</small></div></div>
+  const me = com?.me, who = me?.ready ? `<a class="who" href="#/author/${esc(me.handle)}">${com.face(me, 52)}<div><strong>${esc(me.name)}</strong>` : `<div class="who"><img src="icons/icon-192.png" alt="" width="52" height="52"><div><strong>Flip PDF</strong>`;
+  $('side').innerHTML = `${who}<small>${c.all} book${c.all === 1 ? '' : 's'}${c.reading ? `, ${c.reading} open` : ''}</small></div>${me?.ready ? '</a>' : '</div>'}
     <div class="side-list">` +
+    item('#/discover', 'discover', 'Discover', 0, r.name === 'discover') + item('#/studio', 'studio', 'My works', 0, r.name === 'studio') + (me?.admin ? item('#/queue', 'queue', 'Review queue', com.waiting, r.name === 'queue') : '') + '<div class="side-gap"></div>' +
     Object.keys(FILTERS).map((k) => item(k === 'all' ? '#/library' : '#/library/' + k, k, k === 'all' ? 'Library' : FILTERS[k], c[k], r.name === 'library' && r.key === k)).join('') +
     item('#/wishlist', 'wish', 'Wishlist', L.wish.length, r.name === 'wishlist') + item('#/notes', 'notes', 'Notes', L.marks.length, r.name === 'notes') +
     [...cats].sort((a, b) => a[0].localeCompare(b[0])).map(([k, n]) => item('#/cat/' + encodeURIComponent(k), 'shelf', k, n, r.name === 'cat' && r.key === k)).join('') +
@@ -513,6 +520,7 @@ function renderSheet() {
         <div class="s-actions"><button class="btn" data-act="cover">Change cover</button>${b.visited ? '<button class="btn" data-act="resetProg">Reset progress</button>' : ''}<button class="btn danger" data-act="delete">Delete book</button></div></details>
     </div>
     <button class="x" data-close aria-label="Back"><svg viewBox="0 0 34 24" width="34" height="24" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round"><path d="M32 12H3M11 4l-8 8 8 8"/></svg></button>
+    <button class="x share" data-act="share" aria-label="Share"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linecap="round" stroke-linejoin="round"><path d="${ICON.share}"/></svg></button>
     <div class="bp-foot"><button class="btn heart${b.fav ? ' on' : ''}" data-act="fav" aria-label="${b.fav ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${!!b.fav}"><svg viewBox="0 0 24 24" width="28" height="28" fill="${b.fav ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"><path d="${ICON.fav}"/></svg></button>
       ${b.noFile ? '<button class="btn primary" data-act="attach">Attach the PDF</button>' : `<button class="btn primary" data-act="read">${b.status === 'finished' ? 'Read again' : b.progress > 0 || b.status === 'reading' ? 'Continue reading' : 'Start reading'}</button>`}</div>
   </div>`;
@@ -532,6 +540,7 @@ async function sheetClick(e) {
   if (dt) { b.tags = b.tags.filter((t) => t !== dt.dataset.deltag); await saveBook(b); render(); return; }
   const a = e.target.closest('[data-act]'); if (!a) return;
   const act = a.dataset.act;
+  if (act === 'share') { shareBook(b); return; }
   if (act === 'read') { closeSheet(); location.hash = '#/read/' + b.id; }
   else if (act === 'fav') { b.fav = !b.fav; await saveBook(b); render(); }
   else if (act === 'cover') changeCover(b);
@@ -588,7 +597,7 @@ async function imageToCover(file) {
 async function coverFromPage(b, pageNo) {
   const rec = await db.files.get(b.id); if (!rec) throw new Error('PDF missing');
   const pdf = await pdfjsLib.getDocument(pdfParams(new Uint8Array(await rec.blob.arrayBuffer()))).promise;
-  try { return await renderCover(await pdf.getPage(Math.min(Math.max(pageNo, 1), pdf.numPages))); } finally { try { pdf.destroy(); } catch {} }
+  try { return await renderCover(await pdf.getPage(Math.min(Math.max(pageNo, 1), pdf.numPages))); } finally { try { pdf.loadingTask.destroy(); } catch {} }
 }
 async function changeCover(b) {
   const v = await pickOne({ title: 'Change cover', options: [
@@ -852,7 +861,7 @@ async function attachPdf(id, file) {
     const pdf = await pdfjsLib.getDocument(pdfParams(data)).promise;
     b.pages = pdf.numPages; b.size = file.size; b.fileName = file.name; b.fp = `${file.name}|${file.size}`; delete b.noFile;
     if (!b.cover) { try { b.cover = await renderCover(await pdf.getPage(1)); } catch {} }
-    await db.files.put({ id, blob: file }); await saveBook(b); try { pdf.destroy(); } catch {}
+    await db.files.put({ id, blob: file }); await saveBook(b); try { pdf.loadingTask.destroy(); } catch {}
     toast('PDF attached');
   } catch (e) { console.error(e); toast('That file could not be opened'); } finally { unbusy(); render(); }
 }
@@ -1279,19 +1288,22 @@ function parseHash() {
   if (a === 'read' && b) return { name: 'read', key: b, page: q.get('p') ? Math.max(0, Number(q.get('p')) - 1) : null };
   if (a === 'shelf' && b) return { name: 'shelf', key: b };
   if (a === 'cat' && b) return { name: 'cat', key: decodeURIComponent(b) };
+  if (PAGES.includes(a)) return { name: a, key: b ? decodeURIComponent(b) : '', com: true };
   if (a === 'wishlist') return { name: 'wishlist', key: '' };
   if (a === 'notes') return { name: 'notes', key: '' };
   return { name: 'library', key: FILTERS[b] ? b : 'all' };
 }
 function setView(v) {
   document.body.classList.toggle('view-reader', v === 'reader');
-  document.body.classList.toggle('view-library', v === 'library');
+  document.body.classList.toggle('view-library', v !== 'reader'); document.body.classList.toggle('view-com', v === 'com');
+  if (v !== 'com' && com) { com.leave(); document.body.classList.remove('com-deep'); }
 }
 async function route() {
   const r = parseHash();
   if (r.name !== 'read' && document.body.classList.contains('view-reader')) await flushProgress();
   closeSheet(); toggleDrawer(false); if (L.hl && r.name !== 'read') setHighlightMode(false);
   if (r.name === 'read') { await enterReader(r.key, r.page); return; }
+  if (r.com) { if (L.selecting) { L.selecting = false; L.selected.clear(); updateSelBar(); } L.route = r; setView('com'); $('title').textContent = ''; renderSide(); com.show(r); return; }
   if (r.name === 'shelf' && !L.shelves.some((s) => s.id === r.key)) { location.replace('#/library'); return; }
   if (L.selecting && (r.name !== L.route.name || r.key !== L.route.key)) { L.selecting = false; L.selected.clear(); }
   L.route = r; L.tag = null;
@@ -1316,8 +1328,34 @@ async function enterReader(id, page) {
   if (!ok) location.replace('#/library');
 }
 window.addEventListener('hashchange', route);
+$('btnUp').onclick = () => { const r = L.route; const up = { work: '#/discover', author: '#/discover', rules: '#/discover', edit: '#/studio', new: '#/studio', check: '#/queue' }[r.name]; if (history.length > 1) history.back(); else location.hash = up || '#/discover'; };
+
+/* ---------------- sharing a book ---------------- */
+async function shareBook(b) {
+  const rec = b.noFile ? null : await db.files.get(b.id), file = rec && new File([rec.blob], b.fileName || `${b.title}.pdf`, { type: 'application/pdf' });
+  const can = file && navigator.canShare?.({ files: [file] }), size = file ? fmtBytes(file.size) : '';
+  const d = openDialog(`<h3>Share “${esc(b.title)}”</h3><div class="dlg-list">
+      ${file ? `<button class="dlg-opt" data-s="pdf">${can ? 'Send the PDF' : 'Save a copy of the PDF'}<small>${can ? `WhatsApp, email, Drive or nearby phones. ${size}` : `${size}. Then attach it wherever you like`}</small></button><button class="dlg-opt" data-s="flip">Send as a flipbook<small>One file that opens in any browser, with the page curl. Takes a moment to make</small></button>` : ''}
+      <button class="dlg-opt" data-s="tip">Recommend it<small>A short message with the title and author, no file</small></button>
+      ${file ? '<button class="dlg-opt" data-s="pub">Publish it on Flip PDF<small>Only if you wrote or drew it. Readers and critics can respond</small></button>' : ''}</div>
+      <p class="dlg-note">Only send files you’re allowed to share.</p><div class="dlg-btns"><button class="btn" data-x>Close</button></div>`);
+  d.onclick = async (e) => {
+    if (e.target.closest('[data-x]')) { closeDialog(); return; } const k = e.target.closest('[data-s]')?.dataset.s; if (!k) return; closeDialog();
+    if (k === 'pdf') {
+      if (can) { try { await navigator.share({ files: [file], title: b.title }); return; } catch (x) { if (x.name === 'AbortError') return; } }
+      const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); toast('PDF saved to your downloads');
+    } else if (k === 'flip') {
+      const go = () => setTimeout(() => window.FlipReader.exportBook(), 400);
+      if (window.FlipReader.bookId === b.id) go(); else window.addEventListener('flip:open', go, { once: true });
+      if (!document.body.classList.contains('view-reader')) { closeSheet(); location.hash = '#/read/' + b.id; }
+    } else if (k === 'tip') com.share({ title: b.title, text: `I’m reading “${b.title}”${b.author ? ` by ${b.author}` : ''}${b.rating ? ` and I’d give it ${b.rating} out of 5` : ''}.`, url: location.origin + '/' });
+    else com.publishFrom({ file, title: b.title, kind: /comic|manga/i.test(b.category || '') ? 'comic' : 'story' });
+  };
+}
+$('btnShare').onclick = () => { const b = L.books.get(L.readerId); if (b) shareBook(b); };
 
 /* ---------------- boot ---------------- */
+com = initCommunity({ $, esc, toast, busy, unbusy, openDialog, closeDialog, confirmBox, icon, pdfjsLib, pdfParams, menu: () => renderSide() });
 (async function init() {
   try {
     await db.open();

@@ -263,7 +263,7 @@ class CurlBook {
       const l = g.leaf, moved = Math.abs(l.want - (g.d > 0 ? 1 : -1)) / 2; l.held = false; st.classList.remove('turning');
       const along = -v * g.d;                                              // finger speed in the turning direction, px/ms
       const flick = performance.now() - g.t < 380 && -(g.lx - g.x0) * g.d > 16 && along > -0.12;   // a short quick swipe always counts
-      const turn = !cancel && (flick || along > 0.18 || (moved > 0.16 && along > -0.12));
+      const turn = !cancel && (flick || along > 0.18 || (moved > 0.11 && along > -0.12));
       l.to = (g.d > 0) === turn ? -1 : 1;
       if (turn) this.commit(this.T + g.d); else this.kick();
     };

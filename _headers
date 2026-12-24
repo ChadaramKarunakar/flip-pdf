@@ -15,6 +15,9 @@
 /app.js
   Cache-Control: no-cache
 
+/community.js
+  Cache-Control: no-cache
+
 /library.js
   Cache-Control: no-cache
 

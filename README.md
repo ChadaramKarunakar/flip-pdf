@@ -70,3 +70,19 @@ A web app can't browse your storage silently, so Flip PDF uses a one-time permis
 
 ### Colour-coded annotation
 The first time you press **H** (highlight) in a book, Flip PDF asks whether to annotate it with a colour code. Choose storytelling codes (Plot twist, Character development, Genre & tone, Theme & motif, Setting & world, Foreshadowing, Great quote), start with your own, or keep a plain highlighter. Codes belong to each book and are fully editable (rename, recolour, add, remove); existing highlights update to match. Filter highlights by code in the notes drawer (N).
+
+
+## Publishing (Discover, My works, critics)
+
+Readers can use the library without any of this. To switch publishing on, in the Cloudflare dashboard:
+
+1. **Database:** Storage & databases → D1 → Create, name it `flip-pdf`. Then Workers & Pages → flip-pdf → Settings → Bindings → Add → D1 database. Variable name `DB`, database `flip-pdf`. Tables are created by themselves.
+2. **Email:** create a free [Brevo](https://www.brevo.com) account, verify your sender address, and create an API key.
+3. **Variables:** Pages project → Settings → Variables and Secrets (Production). Add `BREVO_API_KEY` as a secret, `MAIL_FROM` (the sender you verified) and `ADMIN_EMAIL` (your sign-in email, which gets the Review queue).
+4. Redeploy: Deployments → latest → Retry deployment.
+
+`RESEND_API_KEY` works instead of Brevo if you own a domain. Never put keys in this repo.
+
+Limits, set at the top of `functions/api/[[path]].js`: 60 pages per comic chapter, 40 MB of pictures per author, 430 MB in total (D1's free database stops at 500 MB), 120,000 characters per story chapter.
+
+Test locally: `npx wrangler pages dev . --d1 DB=flip -b ADMIN_EMAIL=you@example.com -b DEV_CODES=1`. Sign-in codes are filled in for you, on localhost only.

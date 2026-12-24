@@ -143,7 +143,7 @@ function clearCache() {
 }
 function resetBook() {
   clearCache();
-  if (S.pdf) { try { S.pdf.destroy(); } catch {} S.pdf = null; }
+  if (S.pdf) { try { S.pdf.loadingTask.destroy(); } catch {} S.pdf = null; }
   if (S.flip) { try { S.flip.destroy(); } catch {} S.flip = null; }
   S.builtMode = null;
 }
@@ -549,6 +549,7 @@ window.FlipReader = {
   loadFile,
   goto: (i) => api.go(i),
   activate: () => layout(),
+  exportBook: () => $('btnExport').click(),
   refresh: () => S.flip?.refresh(),
   get bookId() { return S.bookId; },
   get n() { return S.n; },

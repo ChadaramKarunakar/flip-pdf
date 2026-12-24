@@ -29,6 +29,7 @@
   <button class="btn icon-only lib-only" id="btnMenu" aria-label="Menu" aria-controls="side" aria-expanded="false" title="Menu">
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
   </button>
+  <button class="btn icon-only" id="btnUp" aria-label="Back"><svg viewBox="0 0 34 24" width="32" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M32 12H3M11 4l-8 8 8 8"/></svg></button>
   <h1 class="lib-only" id="libTitle">Your Books</h1>
   <div class="title" id="title"></div>
   <div class="actions">
@@ -53,6 +54,7 @@
     <button class="btn icon-only read-only" id="btnFull" title="Fullscreen (F)">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
     </button>
+    <button class="btn icon-only read-only" id="btnShare" title="Share this book" aria-label="Share this book"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.6"/><circle cx="17.500" cy="5.500" r="2.600"/><circle cx="17.500" cy="18.500" r="2.600"/><path d="M8.300 10.700l6.900-3.900M8.300 13.300l6.900 3.900"/></svg></button>
     <button class="btn read-only" id="btnExport" title="Save a single HTML file you can share or host anywhere">Export</button>
     <button class="btn icon-only read-only more-only" id="btnMore" aria-label="More options" aria-haspopup="true">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
@@ -61,6 +63,7 @@
       <button data-proxy="btnMode">Change page view</button>
       <button data-proxy="btnTheme">Daylight / evening</button>
       <button data-proxy="btnFull">Fullscreen</button>
+      <button data-proxy="btnShare">Share this book</button>
       <button data-proxy="btnExport">Export flipbook</button>
       <a href="#/library">Back to library</a>
     </div>
@@ -100,6 +103,9 @@
     <div id="libBody" class="lib-body"></div>
   </section>
 </main>
+
+<!-- ============ COMMUNITY: discover, read, publish ============ -->
+<main class="library" id="viewCom"><section class="lib-main" id="comBody"></section></main>
 
 <!-- bulk actions -->
 <div class="selbar" id="selbar" hidden>

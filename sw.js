@@ -1,6 +1,6 @@
 // Flip PDF service worker: makes the app work offline and receives PDFs from the phone's Share menu.
 // Bump VERSION whenever app files change so installed copies refresh.
-const VERSION = 'flippdf-v7';
+const VERSION = 'flippdf-v8';
 const SHARED_CACHE = 'flippdf-shared';
 const SHELL = [
   './',
@@ -8,6 +8,7 @@ const SHELL = [
   'style.css',
   'app.js',
   'library.js',
+  'community.js',
   'db.js',
   'zip.js',
   'pdfopts.js',
@@ -61,6 +62,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (/^\/(api|w)\//.test(url.pathname)) return;   // community data is always live and never stored
 
   const path = url.pathname;
   const heavy = /\/(vendor|icons|fonts)\//.test(path);
