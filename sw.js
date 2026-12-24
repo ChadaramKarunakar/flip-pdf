@@ -1,6 +1,6 @@
 // Flip PDF service worker: makes the app work offline and receives PDFs from the phone's Share menu.
 // Bump VERSION whenever app files change so installed copies refresh.
-const VERSION = 'flippdf-v6';
+const VERSION = 'flippdf-v7';
 const SHARED_CACHE = 'flippdf-shared';
 const SHELL = [
   './',
@@ -12,7 +12,10 @@ const SHELL = [
   'zip.js',
   'pdfopts.js',
   'manifest.webmanifest',
-  'vendor/page-flip.browser.js',
+  'curl.js',
+  'fonts/pagella-regular.woff2',
+  'fonts/pagella-bold.woff2',
+  'fonts/pagella-italic.woff2',
   'vendor/pdf.min.mjs',
   'vendor/pdf.worker.min.mjs',
   'icons/icon.svg',
@@ -60,7 +63,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
 
   const path = url.pathname;
-  const heavy = /\/(vendor|icons)\//.test(path);
+  const heavy = /\/(vendor|icons|fonts)\//.test(path);
   if (heavy) {
     // big, rarely-changing files: cache first, fill the cache the first time they're used (fonts, decoders…)
     event.respondWith(caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req).then((res) => {

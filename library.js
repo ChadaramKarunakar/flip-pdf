@@ -13,7 +13,7 @@ const store = {
   set: (k, v) => { try { localStorage.setItem('flippdf:' + k, v); } catch {} },
 };
 
-const BUILD = 6;
+const BUILD = 7;
 const STATUS = { unread: 'Unread', reading: 'Reading', later: 'Read later', finished: 'Finished' };
 const FILTERS = { all: 'All books', reading: 'Reading now', later: 'Read later', finished: 'Finished', fav: 'Favorites' };
 const PRIORITY = { 1: 'High', 2: 'Normal', 3: 'Low' };
@@ -22,7 +22,7 @@ const L = {
   books: new Map(), shelves: [], wish: [], marks: [],
   route: { name: 'library', key: 'all' },
   q: '', tag: null,
-  sort: store.get('sort', 'recent'), layout: store.get('layout', 'grid'),
+  sort: store.get('sort', 'recent'), layout: store.get('view', 'grid'), pick: null,
   selecting: false, selected: new Set(),
   covers: new Map(),            // book id -> { blob, url }
   fileMode: { type: 'add' },    // what the hidden file input is currently for
@@ -217,36 +217,51 @@ function categoriesSide(r) {
   return `<div class="side-h"><span>Categories</span></div>` + [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]))
     .map(([c, n]) => `<a class="side-item${r.name === 'cat' && r.key === c ? ' on' : ''}" href="#/cat/${encodeURIComponent(c)}"><span>${esc(c)}</span><b>${n}</b></a>`).join('');
 }
+function toggleMenu(open) {
+  document.body.classList.toggle('menu-open', open); $('side').inert = !open; $('scrim').hidden = !open; $('screen').classList.toggle('aside', open); $('btnMenu').setAttribute('aria-expanded', String(open));
+  if (open) $('side').querySelector('.side-item')?.focus(); 
+}
+$('btnMenu').onclick = () => toggleMenu(!document.body.classList.contains('menu-open'));
+$('scrim').onclick = () => toggleMenu(false);
+$('side').addEventListener('click', (e) => { if (e.target.closest('.side-item')) toggleMenu(false); });
+window.addEventListener('hashchange', () => toggleMenu(false));
+
+const ICON = {
+  all: 'M12 6.500C9.500 4.700 6.500 4.300 3 4.800v13.700c3.500-.5 6.500-.1 9 1.700 2.500-1.800 5.500-2.200 9-1.700V4.800c-3.500-.5-6.500-.1-9 1.700zM12 6.500v13.700', reading: 'M6.500 3.500h11v17L12 16.700 6.500 20.500z',
+  later: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 7.500V12l3.200 2', finished: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM8.300 12.200l2.600 2.600 4.900-5.300',
+  fav: 'M12 20S3.500 14.800 3.500 8.900A4.600 4.600 0 0 1 12 6.500a4.600 4.600 0 0 1 8.500 2.400C20.500 14.800 12 20 12 20z', wish: 'M12 3.800l2.500 5.200 5.700.8-4.100 4 1 5.700-5.100-2.700-5.100 2.700 1-5.700-4.100-4 5.700-.8z',
+  notes: 'M13 4.500H4.500v15h15V11M19.700 3.300l1 1L12.500 13l-2.300.8.8-2.300z', shelf: 'M4 19.500h16M6 19.500v-13h3v13M10.500 19.500v-15h3v15M15.300 7.500l2.800-.8 3 12.800', look: 'M19.500 14.200A8 8 0 0 1 9.800 4.500a8 8 0 1 0 9.700 9.700z',
+  back: 'M10 4.500H4.500v15H10M9 12h11M16 8l4 4-4 4', add: 'M12 4v11M7.500 10.500L12 15l4.500-4.500M4.500 19.500h15',
+};
+const icon = (k, n = 24) => `<svg viewBox="0 0 24 24" width="${n}" height="${n}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON[k]}"/></svg>`;
 function renderSide() {
-  const c = counts(); const r = L.route;
-  const item = (href, label, n, on) => `<a class="side-item${on ? ' on' : ''}" href="${href}"><span>${esc(label)}</span>${n != null ? `<b>${n}</b>` : ''}</a>`;
-  const notesCount = L.marks.length;
-  $('side').innerHTML =
-    Object.keys(FILTERS).map((k) => item(k === 'all' ? '#/library' : '#/library/' + k, FILTERS[k], c[k], r.name === 'library' && r.key === k)).join('') +
-    `<div class="side-sep"></div>` +
-    item('#/wishlist', 'Wishlist', L.wish.length, r.name === 'wishlist') +
-    item('#/notes', 'Notes & bookmarks', notesCount, r.name === 'notes') +
-    categoriesSide(r) +
-    `<div class="side-h"><span>Shelves</span><button class="mini" data-act="newShelf" title="New shelf" aria-label="New shelf">+</button></div>` +
-    (L.shelves.length
-      ? L.shelves.map((s) => item('#/shelf/' + s.id, s.name, [...L.books.values()].filter((b) => b.shelves.includes(s.id)).length, r.name === 'shelf' && r.key === s.id)).join('')
-      : `<div class="side-hint">Create shelves like “Novels”, “Study” or “Business”.</div>`) +
-    `<div class="side-foot"><button class="side-item btn-like" data-act="backup"><span>Backup &amp; restore</span></button><div class="ver">Flip PDF · build ${BUILD}</div></div>`;
+  const c = counts(), r = L.route, dark = document.body.dataset.theme === 'dark', cats = new Map();
+  for (const b of L.books.values()) if (b.category) cats.set(b.category, (cats.get(b.category) || 0) + 1);
+  const item = (href, ic, label, n, on) => `<a class="side-item${on ? ' on' : ''}" href="${href}"${on ? ' aria-current="page"' : ''}>${icon(ic)}<span>${esc(label)}</span>${n ? `<b>${n}</b>` : ''}</a>`;
+  $('side').innerHTML = `<div class="who"><img src="icons/icon-192.png" alt="" width="52" height="52"><div><strong>Flip PDF</strong><small>${c.all} book${c.all === 1 ? '' : 's'}${c.reading ? `, ${c.reading} open` : ''}</small></div></div>
+    <div class="side-list">` +
+    Object.keys(FILTERS).map((k) => item(k === 'all' ? '#/library' : '#/library/' + k, k, k === 'all' ? 'Library' : FILTERS[k], c[k], r.name === 'library' && r.key === k)).join('') +
+    item('#/wishlist', 'wish', 'Wishlist', L.wish.length, r.name === 'wishlist') + item('#/notes', 'notes', 'Notes', L.marks.length, r.name === 'notes') +
+    [...cats].sort((a, b) => a[0].localeCompare(b[0])).map(([k, n]) => item('#/cat/' + encodeURIComponent(k), 'shelf', k, n, r.name === 'cat' && r.key === k)).join('') +
+    L.shelves.map((s) => item('#/shelf/' + s.id, 'shelf', s.name, [...L.books.values()].filter((b) => b.shelves.includes(s.id)).length, r.name === 'shelf' && r.key === s.id)).join('') +
+    `<button class="side-item" data-act="newShelf">${icon('shelf')}<span>New shelf…</span></button></div>
+    <div class="side-foot">${$('btnInstall').hidden ? '' : `<button class="side-item" data-act="install">${icon('add')}<span>Install app</span></button>`}
+      <button class="side-item" data-act="look">${icon('look')}<span>${dark ? 'Light look' : 'Dark look'}</span></button>
+      <button class="side-item" data-act="backup">${icon('back')}<span>Backup</span></button><div class="ver">Build ${BUILD}</div></div>`;
 }
 
 /* ---------------- rendering: books ---------------- */
 function bookCard(b) {
-  const p = pct(b); const sel = L.selected.has(b.id);
-  return `<article class="book${sel ? ' sel' : ''}" data-id="${b.id}" tabindex="0" aria-label="${esc(b.title)}">
-    <div class="cover" style="--r:${(b.ratio || 0.7).toFixed(3)}">${coverHtml(b)}
-      <span class="badge st-${b.status}">${STATUS[b.status]}</span>
-      ${b.fav ? '<span class="fav" title="Favorite">♥</span>' : ''}
-      <button class="more" data-act="detail" data-id="${b.id}" aria-label="Details">⋯</button>
-      <span class="check">${sel ? '✓' : ''}</span>
-      <div class="pbar"><i style="width:${p}%"></i></div>
-    </div>
-    <div class="meta"><div class="t">${esc(b.title)}</div><div class="a">${esc(b.author || ' ')}</div></div>
-  </article>`;
+  const p = pct(b), sel = L.selected.has(b.id), tip = `${b.title}${b.author ? ' by ' + b.author : ''}`;
+  return `<article class="book${sel ? ' sel' : ''}" data-id="${b.id}" tabindex="0" role="button" aria-label="${esc(tip)}, ${STATUS[b.status].toLowerCase()}" title="${esc(tip)}">
+    <div class="cover" style="--r:${Math.min(Math.max(b.ratio || 0.7, 0.45), 1.8).toFixed(3)};${clothOf(b)}">${coverHtml(b)}
+      ${b.status === 'reading' ? '<i class="live"></i>' : ''}${p ? `<div class="pbar"><i style="width:${p}%"></i></div>` : ''}<span class="check">${sel ? '✓' : ''}</span>
+    </div></article>`;
+}
+function ledges(list) {
+  const w = $('libBody').clientWidth || 800, n = w < 560 ? 2 : Math.max(3, Math.min(7, Math.floor(w / 178))), out = [];
+  for (let i = 0; i < list.length; i += n) out.push(`<div class="ledge-row"><div class="stand" style="--n:${n}">${list.slice(i, i + n).map(bookCard).join('')}</div><div class="ledge"></div></div>`);
+  return `<div class="ledges">${out.join('')}</div>`;
 }
 function bookRow(b) {
   const p = pct(b); const sel = L.selected.has(b.id);
@@ -263,13 +278,96 @@ function bookRow(b) {
   </article>`;
 }
 
+/* ---------------- the bookshelf: every book is a cloth spine coloured from its own cover ---------------- */
+const CLOTH = [[152, 34, 24], [214, 42, 28], [8, 52, 33], [288, 30, 27], [38, 62, 38], [196, 28, 34], [345, 45, 27], [95, 22, 28], [24, 45, 32]];
+const hash = (t) => { let h = 7; for (const c of String(t)) h = (h * 31 + c.codePointAt(0)) >>> 0; return h; };
+function clothOf(b) { const c = b.spine || CLOTH[hash(b.title) % CLOTH.length]; return `--h:${c[0]};--s:${c[1]}%;--l:${c[2]}%`; }
+// find the cover's strongest colour and tone it down to something a bookbinder would stock
+async function spineColour(b) {
+  const fallback = CLOTH[hash(b.title) % CLOTH.length]; if (!b.cover) return fallback;
+  const bmp = await createImageBitmap(b.cover), c = document.createElement('canvas'); c.width = 20; c.height = 28;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0, 20, 28); bmp.close && bmp.close();
+  const d = x.getImageData(0, 0, 20, 28).data, bins = Array.from({ length: 18 }, () => [0, 0, 0, 0]); let dark = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, g = d[i + 1] / 255, bl = d[i + 2] / 255, mx = Math.max(r, g, bl), mn = Math.min(r, g, bl), k = mx - mn;
+    if (mx < 0.2) dark++; if (k < 0.16) continue;
+    const h = ((mx === r ? (g - bl) / k + 6 : mx === g ? (bl - r) / k + 2 : (r - g) / k + 4) * 60) % 360, q = bins[Math.floor(h / 20)];
+    q[0] += k; q[1] += h * k; q[2] += (mx ? k / mx : 0) * k; q[3] += (mx + mn) / 2 * k;
+  }
+  const top = bins.sort((p, q) => q[0] - p[0])[0];
+  if (top[0] < 14) return dark > 220 ? [24, 14, 14] : fallback;            // a grey, white or black cover
+  const h = Math.round(top[1] / top[0]), warm = h > 30 && h < 70;
+  return [h, Math.round(Math.min(Math.max(top[2] / top[0] * 62, 26), 58)), Math.round(Math.min(Math.max(top[3] / top[0] * 62, warm ? 30 : 23), warm ? 37 : 33))];
+}
+let tinting = false;
+async function tintSpines() {
+  if (tinting) return; tinting = true; let n = 0;
+  try {
+    for (const b of [...L.books.values()]) {
+      const sig = b.cover ? b.cover.size : 0; if (b.spine && b.spineSig === sig) continue;
+      try { b.spine = await spineColour(b); } catch { b.spine = CLOTH[hash(b.title) % CLOTH.length]; }
+      b.spineSig = sig; if (L.books.has(b.id)) { await saveBook(b); n++; }
+    }
+  } finally { tinting = false; }
+  if (n && L.layout === 'shelf' && !['wishlist', 'notes'].includes(L.route.name)) renderBooksView();
+}
+function shelfSize() { const w = $('libBody').clientWidth || 800; return { w, H: w < 560 ? 196 : w < 900 ? 230 : 262, pad: w < 560 ? 14 : 56 }; }
+function measure(b, face, z, picked) {
+  if (face) { const r = Math.min(Math.max(b.ratio || 0.7, 0.45), 2), h = Math.min(z.H * (picked ? 1.02 : 0.9), z.H * (picked ? 0.98 : 0.8) / r); return { w: Math.round(h * r), h: Math.round(h) }; }
+  const k = hash(b.title) % 100 / 100; return { w: Math.round(Math.min(28 + (b.pages || 60) * 0.075, 54)), h: Math.round(z.H * (0.8 + k * 0.17)) };
+}
+function bookOnShelf(b, face, z, picked, lean) {
+  const m = measure(b, face, z, picked), p = pct(b), sel = L.selected.has(b.id);
+  const label = `${esc(b.title)}${b.author ? ' by ' + esc(b.author) : ''}, ${STATUS[b.status].toLowerCase()}`;
+  const ribbon = b.status === 'reading' ? `<i class="ribbon" style="--p:${p}"></i>` : '';
+  const attrs = `data-id="${b.id}" style="width:${m.w}px;height:${m.h}px;${clothOf(b)}" aria-label="${label}"`;
+  if (face) return `<button class="vol face${picked ? ' picked' : ''}${sel ? ' sel' : ''}" ${attrs}${picked ? ' aria-current="true"' : ''}>${ribbon}<span class="art">${coverHtml(b)}</span><span class="check">${sel ? '✓' : ''}</span></button>`;
+  return `<button class="vol spine${m.w < 33 ? ' thin' : ''}${lean ? ' lean' : ''}${sel ? ' sel' : ''}" ${attrs}>${ribbon}<span class="st">${esc(b.title)}</span><span class="sa">${esc((b.author || '').split(/[\s,]+/).pop())}</span><span class="check">${sel ? '✓' : ''}</span></button>`;
+}
+function shelfHtml(list, groups) {
+  const z = shelfSize(), room = z.w - z.pad * 2 - 40, pickId = L.pick;
+  const G = groups || [[null, list]], tight = z.w < 640, gapFace = 16, segGap = tight ? 20 : 34, rows = []; let row = null;
+  const width = (b, f) => measure(b, f, z, b.id === pickId).w + (f ? gapFace : 2);
+  const open = () => { row = { segs: [], w: 0 }; rows.push(row); };
+  open();
+  for (const [name, books] of G) {
+    let seg = null;
+    books.forEach((b, i) => {
+      const f = b.id === pickId || (name != null && !tight && i === 0 && !books.some((x) => x.id === pickId)), w = Math.max(width(b, f), name != null && tight && books.length === 1 ? 68 : 0), gap = !seg && name != null && row.w ? segGap : 0;
+      if (row.w && row.w + gap + w > room) { open(); seg = null; }
+      if (!seg) { if (name != null && row.w) row.w += segGap; seg = { name, items: [] }; row.segs.push(seg); }
+      seg.items.push({ b, f }); row.w += w;
+    });
+  }
+  // a short shelf has room to turn a few more covers to face you
+  const last = rows[rows.length - 1], items = last.segs.flatMap((s) => s.items);
+  for (let k = items.filter((x) => x.f).length; !(groups && tight) && k < 4 && items.filter((x) => !x.f).length > 3;) {
+    const x = items.filter((t) => !t.f).pop(), add = width(x.b, true) - width(x.b, false); if (last.w + add > room * 0.86) break;
+    x.f = true; last.w += add; k++;
+  }
+  return rows.map((r, n) => {
+    const all = r.segs.flatMap((s) => s.items), lone = r.w < room * 0.92, tail = all[all.length - 1], lean = !groups && lone && rows.length > 1 && n === rows.length - 1 && all.length > 2 && !tail.f && !all[all.length - 2].f;
+    return `<div class="shelf"><div class="run">${lone ? '<i class="end l"></i>' : ''}${r.segs.map((s) => `<div class="seg-b${s.name != null && s.items.length === 1 ? ' min' : ''}">${s.items.map((x) => bookOnShelf(x.b, x.f, z, x.b.id === pickId, lean && x === tail)).join('')}${s.name != null ? `<span class="plate" title="${esc(s.name)}">${esc(s.name)}</span>` : ''}</div>`).join('')}${lone && !lean ? '<i class="end r"></i>' : ''}</div><div class="board"></div></div>`;
+  });
+}
+function deskHtml(b) {
+  const p = pct(b), go = b.noFile ? 'Attach PDF' : b.status === 'reading' || (b.progress > 0 && b.status !== 'finished') ? 'Continue reading' : b.status === 'finished' ? 'Read again' : 'Start reading';
+  return `<div class="desk" data-pick="${b.id}"><div class="d-main"><h2>${esc(b.title)}</h2>
+      <p>${[b.author, `${b.pages || '?'} pages`, p ? `${p}% read` : STATUS[b.status]].filter(Boolean).map(esc).join(' · ')}</p>
+      ${p ? `<div class="pbar"><i style="width:${p}%"></i></div>` : ''}</div>
+    <div class="d-btns"><button class="btn primary" data-act="open" data-id="${b.id}">${go}</button><button class="btn" data-act="detail" data-id="${b.id}">Details</button>
+    <button class="btn icon-only heart${b.fav ? ' on' : ''}" data-act="fav" data-id="${b.id}" aria-label="${b.fav ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${!!b.fav}"><svg viewBox="0 0 24 24" width="20" height="20" fill="${b.fav ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 20S3.500 14.800 3.500 8.900A4.600 4.600 0 0 1 12 6.500a4.600 4.600 0 0 1 8.500 2.400C20.500 14.800 12 20 12 20z"/></svg></button></div></div>`;
+}
+let lastW = 0;
+new ResizeObserver(() => { const w = $('libBody').clientWidth; if (w && Math.abs(w - lastW) > 4) { lastW = w; if (L.layout !== 'list' && L.books.size && ['library', 'shelf', 'cat'].includes(L.route.name)) renderBooksView(); } }).observe($('libBody'));
+
 function renderBooksView() {
   const r = L.route;
   const base = booksForRoute();
   const title = r.name === 'shelf' ? (L.shelves.find((s) => s.id === r.key)?.name || 'Shelf') : r.name === 'cat' ? (r.key || 'Uncategorised') : FILTERS[r.key];
-  $('libTitle').innerHTML = esc(title) + (r.name === 'shelf'
-    ? ` <span class="title-actions"><button class="mini" data-act="renameShelf">Rename</button><button class="mini danger" data-act="deleteShelf">Delete shelf</button></span>` : '');
-  $('libTools').hidden = false;
+  $('libTitle').textContent = r.name === 'library' && r.key === 'all' ? 'Your Books' : title;
+  $('libSub').innerHTML = r.name === 'shelf' ? `<button class="mini" data-act="renameShelf">Rename shelf</button><button class="mini danger" data-act="deleteShelf">Delete shelf</button>` : '';
+  $('libTools').hidden = !L.books.size;
 
   // tag chips for the current list
   const tagCount = new Map();
@@ -281,15 +379,15 @@ function renderBooksView() {
   const list = applySearchSort([...base]);
   let html = '';
   if (!L.books.size) {
-    html = `<div class="empty"><div class="empty-ico">📚</div><h3>Your library is empty</h3>
+    html = `<div class="ledges bare"><div class="ledge-row"><div class="stand"></div><div class="ledge"></div></div><div class="ledge-row"><div class="stand"></div><div class="ledge"></div></div></div><div class="empty"><h3>The shelf is ready for its first book</h3>
       <p>Add PDFs to build your bookshelf. Everything stays on this device, private and offline.</p>
-      <button class="btn primary big" data-act="add">+ Add books from your device</button>
+      <button class="btn primary big" data-act="add">Add books from your device</button>
       <small>Tip: you can also drag &amp; drop PDFs anywhere on this page.</small></div>`;
   } else if (!list.length) {
     html = `<div class="empty"><h3>${L.q || L.tag ? 'No matching books' : 'Nothing here yet'}</h3>
       <p>${L.q || L.tag ? 'Try a different search or clear the tag filter.' : r.name === 'shelf' ? 'Open a book’s details (⋯) and add it to this shelf, or use Add PDF while viewing this shelf.' : 'Books you mark with this status will show up here.'}</p></div>`;
   } else {
-    if (r.name === 'library' && r.key === 'all' && !L.q && !L.tag) {
+    if (L.layout !== 'shelf' && r.name === 'library' && r.key === 'all' && !L.q && !L.tag) {
       const cur = [...L.books.values()].filter((b) => b.status === 'reading').sort((a, b) => b.openedAt - a.openedAt)[0];
       if (cur) html += `<div class="continue" data-id="${cur.id}" tabindex="0">
         <div class="cover sm">${coverHtml(cur)}</div>
@@ -297,22 +395,25 @@ function renderBooksView() {
         <div class="rbar"><div class="pbar"><i style="width:${pct(cur)}%"></i></div><span>${pct(cur)}%</span></div></div>
         <button class="btn primary" data-act="open" data-id="${cur.id}">Resume</button></div>`;
     }
-    const wrap = (arr) => L.layout === 'grid' ? `<div class="grid">${arr.map(bookCard).join('')}</div>` : `<div class="rows">${arr.map(bookRow).join('')}</div>`;
-    if (L.group === 'none') html += wrap(list);
+    const wrap = (arr) => L.layout === 'grid' ? ledges(arr) : `<div class="rows">${arr.map(bookRow).join('')}</div>`;
+    if (L.layout === 'shelf' && !list.some((b) => b.id === L.pick)) L.pick = (list.filter((b) => b.status === 'reading').sort((a, b) => b.openedAt - a.openedAt)[0] || list[0]).id;
+    const shelves = (groups) => { const h = shelfHtml(list, groups), at = h.findIndex((x) => x.includes('aria-current="true"')); h.splice(at + 1, 0, deskHtml(L.books.get(L.pick))); return `<div class="case">${h.join('')}</div>`; };
+    if (L.group === 'none') html += L.layout === 'shelf' ? shelves(null) : wrap(list);
     else {
       const keyOf = { author: (b) => b.author || 'Unknown author', category: (b) => b.category || 'Uncategorised', status: (b) => STATUS[b.status] }[L.group];
       const g = new Map(); list.forEach((b) => { const k = keyOf(b); (g.get(k) || g.set(k, []).get(k)).push(b); });
       const last = L.group === 'author' ? 'Unknown author' : 'Uncategorised';
       const keys = [...g.keys()].sort((a, b) => (a === last) - (b === last) || a.localeCompare(b, undefined, { sensitivity: 'base' }));
-      html += keys.map((k) => `<section class="grp"><h3>${esc(k)} <small>${g.get(k).length}</small></h3>${wrap(g.get(k))}</section>`).join('');
+      if (L.layout === 'shelf') html += shelves(keys.map((k) => [k, g.get(k)]));
+      else html += keys.map((k) => `<section class="grp"><h3>${esc(k)} <small>${g.get(k).length}</small></h3>${wrap(g.get(k))}</section>`).join('');
     }
   }
-  $('libBody').innerHTML = html;
+  $('libBody').innerHTML = html; tintSpines();
 }
 
 /* ---------------- rendering: wishlist ---------------- */
 function renderWishlist() {
-  $('libTitle').textContent = 'Wishlist';
+  $('libTitle').textContent = 'Wishlist'; $('libSub').innerHTML = '';
   $('libTools').hidden = true; $('tagRow').innerHTML = '';
   const items = [...L.wish].sort((a, b) => (a.priority - b.priority) || (b.addedAt - a.addedAt));
   $('libBody').innerHTML = `
@@ -333,17 +434,17 @@ function renderWishlist() {
         <span class="pill pr${w.priority}">${PRIORITY[w.priority]}</span>
         <div class="w-btns"><button class="btn" data-act="wishPdf" data-id="${w.id}">I have the PDF</button><button class="btn" data-act="wishDel" data-id="${w.id}">Remove</button></div>
       </div>`).join('')}</div>`
-    : `<div class="empty"><div class="empty-ico">✨</div><h3>Your wishlist is empty</h3><p>Save books you want to read someday. When you get the PDF, tap “I have the PDF” and it moves into your library.</p></div>`}`;
+    : `<div class="empty"><div class="empty-ico" hidden></div><h3>Your wishlist is empty</h3><p>Save books you want to read someday. When you get the PDF, tap “I have the PDF” and it moves into your library.</p></div>`}`;
 }
 
 /* ---------------- rendering: all notes ---------------- */
 function renderNotes() {
-  $('libTitle').textContent = 'Notes & bookmarks';
+  $('libTitle').textContent = 'Notes'; $('libSub').innerHTML = '';
   $('libTools').hidden = true; $('tagRow').innerHTML = '';
   const byBook = new Map();
   L.marks.forEach((m) => { if (L.books.has(m.bookId)) (byBook.get(m.bookId) || byBook.set(m.bookId, []).get(m.bookId)).push(m); });
   if (!byBook.size) {
-    $('libBody').innerHTML = `<div class="empty"><div class="empty-ico">🔖</div><h3>No bookmarks or notes yet</h3><p>While reading, tap the bookmark icon to save a page, or the notes icon to write a note. They all collect here.</p></div>`;
+    $('libBody').innerHTML = `<div class="empty"><div class="empty-ico" hidden></div><h3>No bookmarks or notes yet</h3><p>While reading, tap the bookmark icon to save a page, or the notes icon to write a note. They all collect here.</p></div>`;
     return;
   }
   $('libBody').innerHTML = [...byBook.entries()].map(([id, ms]) => {
@@ -362,10 +463,8 @@ function render() {
   if (r === 'wishlist') renderWishlist();
   else if (r === 'notes') renderNotes();
   else renderBooksView();
-  $('btnLayout').innerHTML = L.layout === 'grid'
-    ? '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>'
-    : '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>';
-  $('btnLayout').title = L.layout === 'grid' ? 'Switch to list' : 'Switch to grid';
+  $('views').querySelectorAll('[data-view]').forEach((b) => { const on = b.dataset.view === L.layout; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  document.body.dataset.view = L.layout;
   $('sort').value = L.sort; $('group').value = L.group;
   updateSelBar();
   if (L.sheetId) renderSheet();
@@ -379,7 +478,7 @@ function annotSection(b) {
   if (useCodes(b)) {
     const n = legendCounts(b);
     return `<div class="legend-list">${b.legend.map((c) => `<span class="code static" style="--c:${esc(c.color)}"><i></i>${esc(c.label)} <small>${n.get(c.id) || 0}</small></span>`).join('')}</div>
-      <div class="s-actions" style="margin-top:8px"><button class="btn" data-act="editCodes">✎ Edit colour codes</button><button class="btn" data-act="plainHl">Switch to plain highlighter</button></div>`;
+      <div class="s-actions" style="margin-top:8px"><button class="btn" data-act="editCodes">Edit colour codes</button><button class="btn" data-act="plainHl">Switch to plain highlighter</button></div>`;
   }
   return `<div class="s-info">${b.annot === 'plain' ? 'This book uses a plain highlighter.' : 'Not set up yet — you’ll be asked when you first highlight.'}</div>
     <div class="s-actions" style="margin-top:8px"><button class="btn" data-act="setupCodes">Annotate with colour codes</button></div>`;
@@ -389,37 +488,33 @@ function renderSheet() {
   const prevScroll = $('sheet').querySelector('.sheet-card')?.scrollTop || 0;
   const marks = L.marks.filter((m) => m.bookId === b.id).sort((x, y) => x.page - y.page);
   const p = pct(b);
+  const note = [...marks].filter((m) => m.text).sort((x, y) => y.createdAt - x.createdAt)[0], editing = $('sheet').querySelector('.s-edit')?.open;
+  const seg = Object.keys(STATUS).map((k) => `<button class="${b.status === k ? 'on' : ''}" data-status="${k}" aria-pressed="${b.status === k}">${STATUS[k]}</button>`).join('');
   $('sheet').innerHTML = `<div class="modal-bg" data-close></div>
-  <div class="sheet-card" role="dialog" aria-modal="true" aria-label="Book details">
-    <button class="x" data-close aria-label="Close">✕</button>
-    <div class="sheet-top">
-      <div class="s-cover">${coverHtml(b)}</div>
-      <div class="s-fields">
+  <div class="bp" role="dialog" aria-modal="true" aria-label="${esc(b.title)}">
+    <div class="sheet-card">
+      <div class="bp-hero" style="${clothOf(b)}"><div class="cover" style="--r:${Math.min(Math.max(b.ratio || 0.7, 0.45), 1.8).toFixed(3)}">${coverHtml(b)}</div></div>
+      <div class="bp-card"><h2>${esc(b.title)}</h2><p>Category: ${esc(b.category || 'Not set')}</p><p>Author: ${esc(b.author || 'Unknown')}</p>
+        <div class="rbar"><div class="pbar"><i style="width:${p}%"></i></div><span>${p}%</span></div></div>
+      ${note ? `<div class="bp-note" data-act="openMark" data-id="${b.id}" data-page="${note.page}" role="button" tabindex="0"><div><strong>Page ${note.page + 1}</strong><span>${fmtDate(note.createdAt)}</span></div><p>${esc(note.text)}</p></div>` : ''}
+      <div class="s-info facts">${b.pages || '?'} pages, ${fmtBytes(b.size || 0)}, added ${fmtDate(b.addedAt)}${b.finishedAt ? `, finished ${fmtDate(b.finishedAt)}` : ''}</div>
+      <div class="s-sec"><div class="seg" role="group" aria-label="Status">${seg}</div></div>
+      <div class="s-sec inline"><h4>Rating</h4><div class="stars">${[1, 2, 3, 4, 5].map((n) => `<button class="${n <= b.rating ? 'on' : ''}" data-rate="${n}" aria-label="${n} star">★</button>`).join('')}</div></div>
+      <div class="s-sec"><h4>Shelves</h4><div class="chips">${L.shelves.map((s) => `<button class="chip${b.shelves.includes(s.id) ? ' on' : ''}" data-shelf="${s.id}" aria-pressed="${b.shelves.includes(s.id)}">${esc(s.name)}</button>`).join('')}<button class="chip" data-act="newShelfFor">+ New shelf</button></div></div>
+      <div class="s-sec"><h4>Tags</h4><div class="chips">${b.tags.map((t) => `<span class="chip on">#${esc(t)} <button class="tx" data-deltag="${esc(t)}" aria-label="Remove tag ${esc(t)}">✕</button></span>`).join('')}<input class="tag-in" data-tag-input placeholder="Add tag, press Enter" aria-label="Add tag" maxlength="30"></div></div>
+      <div class="s-sec"><h4>Bookmarks and notes</h4>
+        ${marks.length ? marks.map((m) => `<div class="mark" data-act="openMark" data-id="${b.id}" data-page="${m.page}"><span class="m-pg">Page ${m.page + 1}</span><span class="m-tx">${markLabel(b, m) ? `<b class="m-code" style="--c:${markColor(b, m)}">${esc(markLabel(b, m))}</b> ` : ''}${esc(m.text || (m.type === 'highlight' ? (markLabel(b, m) ? '' : 'Highlight') : m.type === 'note' ? 'Note' : 'Bookmark'))}</span></div>`).join('') : '<div class="s-info">None yet. Add them while reading.</div>'}</div>
+      <div class="s-sec"><h4>Highlighter</h4>${annotSection(b)}</div>
+      <details class="s-edit"${editing ? ' open' : ''}><summary>Edit details</summary>
         <label class="fld">Title<input data-f="title" value="${esc(b.title)}" maxlength="160"></label>
         <label class="fld">Author<input data-f="author" value="${esc(b.author)}" maxlength="120" placeholder="Unknown"></label>
-        <div class="s-info">${b.pages || '?'} pages · ${fmtBytes(b.size || 0)} · added ${fmtDate(b.addedAt)}${b.finishedAt ? ` · finished ${fmtDate(b.finishedAt)}` : ''}</div>
-        <div class="s-actions">
-          ${b.noFile ? `<button class="btn primary" data-act="attach">Attach the PDF file</button>`
-            : `<button class="btn primary" data-act="read">${b.progress > 0 && b.status !== 'finished' ? `Resume · ${p}%` : b.status === 'finished' ? 'Read again' : 'Start reading'}</button>`}
-          <button class="btn${b.fav ? ' on' : ''}" data-act="fav">${b.fav ? '♥ Favorite' : '♡ Favorite'}</button>
-          <button class="btn" data-act="cover">Change cover</button>
-        </div>
-      </div>
+        <label class="fld">Category<input data-f="category" list="catList" value="${esc(b.category || '')}" placeholder="Fiction, Business, Study…" maxlength="40"></label>
+        <datalist id="catList">${[...new Set(['Fiction', 'Non-fiction', 'Study', 'Business', 'Self-help', 'Tech', 'Comics', 'Reference', ...[...L.books.values()].map((x) => x.category).filter(Boolean)])].map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+        <div class="s-actions"><button class="btn" data-act="cover">Change cover</button>${b.visited ? '<button class="btn" data-act="resetProg">Reset progress</button>' : ''}<button class="btn danger" data-act="delete">Delete book</button></div></details>
     </div>
-    <div class="s-sec"><h4>Reading progress</h4>
-      <div class="rbar"><div class="pbar big"><i style="width:${p}%"></i></div><span>${p}%</span></div>
-      <div class="s-info">${b.visited ? `${visCount(b)} of ${b.pages || '?'} pages visited` : 'No pages visited yet'}${b.visited ? ' · <button class="mini" data-act="resetProg">Reset</button>' : ''}</div></div>
-    <div class="s-sec"><h4>Category</h4>
-      <input class="cat-in" data-f="category" list="catList" value="${esc(b.category || '')}" placeholder="e.g. Fiction, Business, Study" maxlength="40">
-      <datalist id="catList">${[...new Set(['Fiction', 'Non-fiction', 'Study', 'Business', 'Self-help', 'Tech', 'Comics', 'Reference', ...[...L.books.values()].map((x) => x.category).filter(Boolean)])].map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
-    <div class="s-sec"><h4>Status</h4><div class="seg">${Object.keys(STATUS).map((k) => `<button class="${b.status === k ? 'on' : ''}" data-status="${k}">${STATUS[k]}</button>`).join('')}</div></div>
-    <div class="s-sec"><h4>Rating</h4><div class="stars">${[1, 2, 3, 4, 5].map((n) => `<button class="${n <= b.rating ? 'on' : ''}" data-rate="${n}" aria-label="${n} star">★</button>`).join('')}</div></div>
-    <div class="s-sec"><h4>Shelves</h4><div class="chips">${L.shelves.map((s) => `<button class="chip${b.shelves.includes(s.id) ? ' on' : ''}" data-shelf="${s.id}">${esc(s.name)}</button>`).join('')}<button class="chip dashed" data-act="newShelfFor">+ New shelf</button></div></div>
-    <div class="s-sec"><h4>Tags</h4><div class="chips">${b.tags.map((t) => `<span class="chip on">#${esc(t)} <button class="tx" data-deltag="${esc(t)}" aria-label="Remove tag ${esc(t)}">✕</button></span>`).join('')}<input class="tag-in" data-tag-input placeholder="Add tag, press Enter" maxlength="30"></div></div>
-    <div class="s-sec"><h4>Annotation</h4>${annotSection(b)}</div>
-    <div class="s-sec"><h4>Bookmarks &amp; notes (${marks.length})</h4>
-      ${marks.length ? marks.map((m) => `<div class="mark" data-act="openMark" data-id="${b.id}" data-page="${m.page}"><span class="m-ico">${m.type === 'note' ? '✎' : '🔖'}</span><span class="m-pg">Page ${m.page + 1}</span><span class="m-tx">${esc(m.text || 'Bookmark')}</span></div>`).join('') : '<div class="side-hint">None yet. Add them while reading.</div>'}</div>
-    <div class="s-sec"><button class="btn danger" data-act="delete">Delete from library</button></div>
+    <button class="x" data-close aria-label="Back"><svg viewBox="0 0 34 24" width="34" height="24" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round"><path d="M32 12H3M11 4l-8 8 8 8"/></svg></button>
+    <div class="bp-foot"><button class="btn heart${b.fav ? ' on' : ''}" data-act="fav" aria-label="${b.fav ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${!!b.fav}"><svg viewBox="0 0 24 24" width="28" height="28" fill="${b.fav ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"><path d="${ICON.fav}"/></svg></button>
+      ${b.noFile ? '<button class="btn primary" data-act="attach">Attach the PDF</button>' : `<button class="btn primary" data-act="read">${b.status === 'finished' ? 'Read again' : b.progress > 0 || b.status === 'reading' ? 'Continue reading' : 'Start reading'}</button>`}</div>
   </div>`;
   const card = $('sheet').querySelector('.sheet-card'); if (card) card.scrollTop = prevScroll;
 }
@@ -590,6 +685,8 @@ $('libBody').addEventListener('click', async (e) => {
   if (act) {
     const a = act.dataset.act;
     if (a === 'detail') { e.stopPropagation(); openSheet(act.dataset.id); return; }
+    if (a === 'fav') { const b = L.books.get(act.dataset.id); b.fav = !b.fav; await saveBook(b); render(); return; }
+    if (a === 'open' && L.books.get(act.dataset.id)?.noFile) { openSheet(act.dataset.id); return; }
     if (a === 'open') { location.hash = '#/read/' + act.dataset.id; return; }
     if (a === 'add') { devicesDialog(); return; }
     if (a === 'renameShelf') { renameShelf(); return; }
@@ -601,18 +698,27 @@ $('libBody').addEventListener('click', async (e) => {
   }
   const tag = e.target.closest('[data-tag]');
   if (tag) { L.tag = L.tag === tag.dataset.tag ? null : tag.dataset.tag; renderBooksView(); return; }
-  const card = e.target.closest('.book, .row, .continue');
+  const vol = e.target.closest('.vol');
+  if (vol && !L.selecting) {
+    if (vol.dataset.id === L.pick) { location.hash = '#/read/' + vol.dataset.id; return; }
+    L.pick = vol.dataset.id; renderBooksView(); const el = $('libBody').querySelector('.vol.picked'); el?.classList.add('pull'); el?.focus({ preventScroll: true });
+    const d = $('libBody').querySelector('.desk'), r = d?.getBoundingClientRect(); if (r && r.bottom > innerHeight) $('viewLibrary').scrollBy({ top: r.bottom - innerHeight + 24, behavior: 'smooth' });
+    return;
+  }
+  const card = e.target.closest('.book, .row, .continue, .vol');
   if (card) {
     const id = card.dataset.id;
     if (L.selecting && !card.classList.contains('continue')) {
       L.selected.has(id) ? L.selected.delete(id) : L.selected.add(id); renderBooksView(); updateSelBar();
-    } else location.hash = '#/read/' + id;
+    } else if (card.classList.contains('continue')) location.hash = '#/read/' + id;
+    else openSheet(id);
   }
 });
 $('libBody').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.target.closest('input,textarea,select,button,a')) return;
   const card = e.target.closest('.book, .row, .continue'); if (card) card.click();
 });
+$('libSub').addEventListener('click', (e) => { const a = e.target.closest('[data-act]')?.dataset.act; if (a === 'renameShelf') renameShelf(); else if (a === 'deleteShelf') deleteShelf(); });
 $('tagRow').addEventListener('click', (e) => {
   const t = e.target.closest('[data-tag]'); if (t) { L.tag = L.tag === t.dataset.tag ? null : t.dataset.tag; renderBooksView(); }
 });
@@ -620,12 +726,15 @@ $('side').addEventListener('click', (e) => {
   const a = e.target.closest('[data-act]'); if (!a) return;
   if (a.dataset.act === 'newShelf') newShelf();
   else if (a.dataset.act === 'backup') backupDialog();
+  else if (a.dataset.act === 'install') $('btnInstall').click();
+  else if (a.dataset.act === 'look') { $('btnTheme').click(); renderSide(); }
 });
 let searchT;
 $('search').addEventListener('input', (e) => { clearTimeout(searchT); searchT = setTimeout(() => { L.q = e.target.value; renderBooksView(); }, 120); });
 $('sort').addEventListener('change', (e) => { L.sort = e.target.value; store.set('sort', L.sort); renderBooksView(); });
 $('group').addEventListener('change', (e) => { L.group = e.target.value; store.set('group', L.group); renderBooksView(); });
-$('btnLayout').onclick = () => { L.layout = L.layout === 'grid' ? 'list' : 'grid'; store.set('layout', L.layout); render(); };
+$('views').onclick = (e) => { const v = e.target.closest('[data-view]'); if (!v) return; L.layout = v.dataset.view; store.set('view', L.layout); render(); };
+$('btnFilter').onclick = () => { const on = $('libTools').classList.toggle('open'); $('btnFilter').setAttribute('aria-expanded', String(on)); };
 
 
 /* ---------------- device folders: scan & auto-add ---------------- */
@@ -725,7 +834,6 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && do
 
 /* ---------------- adding files (button, drag & drop, share, file handler) ---------------- */
 $('btnAdd').onclick = () => devicesDialog();
-$('fab').onclick = () => devicesDialog();
 $('file').onchange = async () => {
   const files = [...$('file').files]; $('file').value = '';
   const mode = L.fileMode; L.fileMode = { type: 'add' };
@@ -1010,20 +1118,19 @@ function drawHlBar() {
   if (useCodes(b)) {
     if (!b.legend.some((c) => c.id === L.hlCode)) L.hlCode = b.legend[0] && b.legend[0].id;
     bar.innerHTML = `<div class="hl-codes">${b.legend.map((c) => `<button class="code${c.id === L.hlCode ? ' on' : ''}" data-code="${c.id}" style="--c:${esc(c.color)}"><i></i>${esc(c.label)}</button>`).join('')}</div>
-      <button class="btn" data-edit-codes>✎ Edit codes</button><button class="btn" data-plain>Plain</button><button class="btn primary" data-done>Done</button>`;
+      <div class="hl-act"><button class="btn" data-edit-codes>Edit codes</button><button class="btn" data-plain>Plain</button><button class="btn primary" data-done>Done</button></div>`;
   } else {
-    bar.innerHTML = `<span>Drag on the page to highlight</span>` + HL_COLORS.map((c) => `<button class="sw${c === L.hlColor ? ' on' : ''}" data-c="${c}" style="--c:${c}" aria-label="Colour"></button>`).join('') + `<button class="btn" data-codes>Use colour codes</button><button class="btn primary" data-done>Done</button>`;
+    bar.innerHTML = `<div class="hl-codes"><span>Drag on the page</span>` + HL_COLORS.map((c) => `<button class="sw${c === L.hlColor ? ' on' : ''}" data-c="${c}" style="--c:${c}" aria-label="Colour"></button>`).join('') + `</div><div class="hl-act"><button class="btn" data-codes>Use colour codes</button><button class="btn primary" data-done>Done</button></div>`;
   }
 }
 async function setHighlightMode(on) {
-  if (!on) { L.hl = false; document.body.classList.remove('hl-on'); $('btnHighlight').classList.remove('on'); const x = $('hlbar'); if (x) x.hidden = true; return; }
+  if (!on) { L.hl = false; document.body.classList.remove('hl-on'); $('btnHighlight').classList.remove('on'); window.FlipReader.refresh(); const x = $('hlbar'); if (x) x.hidden = true; return; }
   const b = bookOf(L.readerId); if (!b) return;
   if (!b.annot) { if (!(await askAnnotate(b))) return; }
   L.hl = true; document.body.classList.add('hl-on'); $('btnHighlight').classList.add('on');
   let bar = $('hlbar');
   if (!bar) { bar = document.createElement('div'); bar.id = 'hlbar'; bar.className = 'hlbar'; document.body.appendChild(bar); }
-  bar.hidden = false;
-  if (window.FlipReader.mode !== 'slide') { window.FlipReader.useReaderMode(); toast('Switched to Reader view for highlighting', 2200); }
+  document.body.style.setProperty('--barh', $('bar').offsetHeight + 'px'); bar.hidden = false;
   drawHlBar(); renderHighlights();
 }
 $('btnHighlight').onclick = () => setHighlightMode(!L.hl);
@@ -1065,20 +1172,20 @@ async function afterMarkChange() {
 
 // drawing a box
 let drag = null;
-$('reader').addEventListener('pointerdown', (e) => {
+$('stage').addEventListener('pointerdown', (e) => {
   if (!L.hl) return;
   const hl = e.target.closest('.hl');
   if (hl) { e.preventDefault(); const m = L.bookMarks.find((x) => x.id === hl.dataset.mid); if (m) editMark(m); return; }
-  const pg = e.target.closest('.pg'); if (!pg) return;
+  const pg = e.target.closest('.page'); if (!pg) return;
   e.preventDefault(); const r = pg.getBoundingClientRect();
   const box = document.createElement('div'); box.className = 'hl draft'; { const bk = bookOf(L.readerId); const cd = useCodes(bk) ? bk.legend.find((c) => c.id === L.hlCode) : null; box.style.setProperty('--c', cd ? cd.color : L.hlColor); }
   let layer = pg.querySelector(':scope > .hl-layer'); if (!layer) { layer = document.createElement('div'); layer.className = 'hl-layer'; pg.appendChild(layer); }
   layer.appendChild(box);
   drag = { pg, r, box, x0: (e.clientX - r.left) / r.width, y0: (e.clientY - r.top) / r.height, id: e.pointerId };
   drag.x1 = drag.x0; drag.y1 = drag.y0;
-  try { $('reader').setPointerCapture(e.pointerId); } catch {}
+  try { $('stage').setPointerCapture(e.pointerId); } catch {}
 }, true);
-$('reader').addEventListener('pointermove', (e) => {
+$('stage').addEventListener('pointermove', (e) => {
   if (!drag || e.pointerId !== drag.id) return;
   drag.x1 = Math.min(1, Math.max(0, (e.clientX - drag.r.left) / drag.r.width)); drag.y1 = Math.min(1, Math.max(0, (e.clientY - drag.r.top) / drag.r.height));
   const x = Math.min(drag.x0, drag.x1), y = Math.min(drag.y0, drag.y1);
@@ -1095,9 +1202,9 @@ async function endDrag(e) {
   await db.marks.put(m); L.bookMarks.push(m); await afterMarkChange();
   toast(cd ? `${cd.label} — tap the highlight to add a comment` : 'Highlighted — tap it to add a comment', 2200);
 }
-$('reader').addEventListener('pointerup', endDrag);
-$('reader').addEventListener('pointercancel', endDrag);
-$('reader').addEventListener('click', (e) => { if (L.hl) { e.stopPropagation(); e.preventDefault(); } }, true);
+$('stage').addEventListener('pointerup', endDrag);
+$('stage').addEventListener('pointercancel', endDrag);
+$('stage').addEventListener('click', (e) => { if (L.hl && !e.target.closest('button')) { e.stopPropagation(); e.preventDefault(); } }, true);
 
 function renderDrawer() {
   const b = bookOf(L.readerId); const codes = useCodes(b);
@@ -1140,6 +1247,7 @@ $('drawer').addEventListener('submit', async (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (document.body.classList.contains('menu-open')) { toggleMenu(false); $('btnMenu').focus(); return; }
     if (!$('dialog').hidden) { $('dialog').querySelector('[data-x]')?.click(); return; }
     if (!$('sheet').hidden) { closeSheet(); return; }
     if (!$('drawer').hidden) { toggleDrawer(false); return; }

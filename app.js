@@ -21,14 +21,17 @@ function IS_PHONE() {
 }
 const LOW_MEM = IS_PHONE() || (navigator.deviceMemory && navigator.deviceMemory <= 4);
 
+// First run of the redesign: start everyone on the new page curl and the daylight look (both can be changed back any time)
+if (store.get('look', '') !== '7') { store.set('look', '7'); store.set('theme', 'light'); if (store.get('mode', '') === 'slide' || IS_PHONE()) store.set('mode', IS_PHONE() ? 'single' : 'spread'); }
+
 const S = {
   pdf: null, n: 0, ratio: 0.66, name: '', key: '', bookId: null,
   tw: 980, th: 1400,
   urls: [], blobs: [], imgs: [], inflight: {}, failed: {}, done: 0,
   flip: null, cur: 0, gen: 0, pumping: false,
-  mode: store.get('mode', IS_PHONE() ? 'slide' : 'spread'), // 'spread' | 'single' (curl) | 'slide' (Kindle-style)
+  mode: store.get('mode', IS_PHONE() ? 'single' : 'spread'), // 'spread' | 'single' (curl) | 'slide' (Kindle-style)
   builtMode: null,                         // what the current book was built as
-  theme: store.get('theme', 'dark'),
+  theme: store.get('theme', 'light'),
   th0: Number(store.get('quality', LOW_MEM ? '1000' : '1400')),
   win: LOW_MEM ? 8 : 30,                   // how many pages around the current one stay rendered
   tries: {}, quietUntil: 0,
@@ -51,13 +54,16 @@ const blobToDataURL = (b) => new Promise((res, rej) => {
 });
 
 /* ---------- theme / mode ---------- */
-function applyTheme() { document.body.dataset.theme = S.theme; }
+function applyTheme() {
+  document.body.dataset.theme = S.theme;
+  document.querySelector('meta[name="theme-color"]').content = S.theme === 'dark' ? '#000000' : '#ffffff';
+}
 const MODE_ICON = {
   spread: 'M3 5h8v14H3zM13 5h8v14h-8z',
   single: 'M6 5h12v14H6z',
   slide: 'M3 12h13M12 7l5 5-5 5M20 5v14',
 };
-const MODE_NAME = { spread: 'Two-page book', single: 'Single page (curl)', slide: 'Reader (swipe, one page)' };
+const MODE_NAME = { spread: 'Two-page book', single: 'One page, paper curl', slide: 'Reader, slide sideways' };
 function modeIconPath() {
   el.modeIcon.setAttribute('d', MODE_ICON[S.mode]);
   $('btnMode').title = `View: ${MODE_NAME[S.mode]} (M)`;
@@ -170,7 +176,7 @@ window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(layo
 /* ---------- building the flipbook ---------- */
 function buildBook() {
   if (S.flip) {
-    try { S.cur = S.flip.getCurrentPageIndex(); } catch {}
+    try { S.cur = S.flip.index; } catch {}
     try { S.flip.destroy(); } catch {}
     S.flip = null;
   }
@@ -178,45 +184,46 @@ function buildBook() {
   document.body.classList.toggle('slide', mode0 === 'slide');
   if (mode0 === 'slide') { buildReader(); return; }
   el.reader.hidden = true; el.reader.innerHTML = '';
-  // brand-new container so the library starts clean
-  const old = $('book'); const fresh = document.createElement('div'); fresh.id = 'book';
-  if (old) old.replaceWith(fresh); else el.host.appendChild(fresh); // destroy() may remove the container
-
   const mode = effMode(); S.builtMode = mode;
   const f = fit(mode);
   el.host.style.width = f.w + 'px'; el.host.style.height = f.h + 'px';
 
-  // page elements (images are filled in lazily)
+  // page elements (images are filled in lazily; only the visible ones are in the document)
   S.imgs = []; const nodes = [];
   for (let i = 0; i < S.n; i++) {
     const d = document.createElement('div');
-    d.className = 'page'; d.dataset.density = i === 0 || i === S.n - 1 ? 'hard' : 'soft'; d.dataset.n = i + 1;
+    d.className = 'page'; d.dataset.n = i + 1;
     const img = new Image(); img.alt = `Page ${i + 1}`; img.draggable = false;
     d.appendChild(img); nodes.push(d); S.imgs.push(img);
     if (S.urls[i]) { img.src = S.urls[i]; d.classList.add('ready'); }
   }
-
-  const baseW = 500, baseH = Math.round(baseW / S.ratio);
-  const flip = new St.PageFlip(fresh, {
-    width: baseW, height: baseH, size: 'stretch',
-    minWidth: mode === 'single' ? f.pageW : 100, maxWidth: 4000, minHeight: 100, maxHeight: 6000,
-    showCover: true, usePortrait: true, startPage: Math.min(S.cur, S.n - 1),
-    drawShadow: true, maxShadowOpacity: 0.45, flippingTime: 750,
-    mobileScrollSupport: false, swipeDistance: 8, useMouseEvents: !TOUCH, clickEventForward: false,
+  S.flip = new CurlBook({
+    stage: el.stage, host: el.host, pages: nodes, ratio: f.w / (mode === 'single' ? 1 : 2) / f.h, spread: mode === 'spread',
+    start: Math.min(S.cur, S.n - 1), source: pageSource, onFlip, onTap: () => retryPage(S.cur),
+    locked: () => document.body.classList.contains('hl-on'),
   });
-  flip.loadFromHTML(nodes);
-  flip.on('flip', (e) => onFlip(e.data));
-  S.flip = flip;
 
   el.slider.max = S.n; el.pageInput.max = S.n; el.pageTotal.textContent = '/ ' + S.n;
-  onFlip(Math.min(S.cur, S.n - 1));
+  onFlip(S.flip.index);
   pump();
   window.dispatchEvent(new CustomEvent('flip:built'));
+}
+// What the curl paints on a sheet: the rendered page plus any highlights on it
+function pageSource(i) {
+  const img = S.imgs[i]; if (!S.urls[i] || !img || !img.complete || !img.naturalWidth) return null;
+  const hl = img.parentElement.querySelectorAll('.hl');
+  if (!hl.length) return { key: S.urls[i], src: img };
+  return { key: S.urls[i] + [...hl].map((h) => h.style.cssText).join('|'), src: () => {
+    const c = document.createElement('canvas'), W = c.width = img.naturalWidth, H = c.height = img.naturalHeight, x = c.getContext('2d');
+    x.drawImage(img, 0, 0); x.globalCompositeOperation = 'multiply'; x.globalAlpha = 0.5;
+    hl.forEach((h) => { const p = (k) => parseFloat(h.style[k]) / 100; x.fillStyle = h.style.getPropertyValue('--c'); x.fillRect(p('left') * W, p('top') * H, p('width') * W, p('height') * H); });
+    return c;
+  } };
 }
 
 function onFlip(idx) {
   S.cur = idx; store.set(S.key, String(idx));
-  const landscape = S.flip?.getOrientation?.() === 'landscape';
+  const landscape = !!S.flip?.spread;
   el.slider.value = idx + 1;
   el.pageInput.value = idx + 1;
   const lab = landscape && idx > 0 && idx + 1 < S.n ? `${idx + 1}–${idx + 2}` : String(idx + 1);
@@ -224,8 +231,8 @@ function onFlip(idx) {
   const last = landscape && idx > 0 && idx + 1 < S.n ? idx + 1 : idx;
   window.dispatchEvent(new CustomEvent('flip:page', { detail: { idx, last, n: S.n, bookId: S.bookId } }));
   $('navPrev').disabled = $('btnPrev').disabled = $('btnFirst').disabled = idx <= 0;
-  $('navNext').disabled = $('btnNext').disabled = $('btnLast').disabled = idx >= S.n - 1;
-  S.quietUntil = performance.now() + 650;
+  $('navNext').disabled = $('btnNext').disabled = $('btnLast').disabled = last >= S.n - 1;
+  S.quietUntil = performance.now() + 700;
   evict();
   pump();
 }
@@ -246,7 +253,6 @@ function evict() {
 /* ---------- Reader mode: Kindle-style, one page at a time, horizontal swipe ---------- */
 function buildReader() {
   S.builtMode = 'slide';
-  const old = $('book'); if (old) old.innerHTML = '';
   const r = el.reader; r.innerHTML = ''; r.hidden = false;
   S.imgs = [];
   for (let i = 0; i < S.n; i++) {
@@ -268,11 +274,15 @@ function sizeReader() {
   el.reader.style.setProperty('--pw', f.w + 'px'); el.reader.style.setProperty('--ph', f.h + 'px');
   el.reader.scrollLeft = S.cur * el.reader.clientWidth; // keep the same page after resize/rotate
 }
+// While the reader is still gliding, the next press counts from where it is heading, so quick presses add up
+let glide = null;
+const readerAt = () => (glide && performance.now() - glide.t < 900 ? glide.i : S.cur);
 function readerGo(i, smooth = true) {
-  i = Math.min(Math.max(i, 0), S.n - 1);
+  i = Math.min(Math.max(i, 0), S.n - 1); glide = { i, t: performance.now() };
   el.reader.scrollTo({ left: i * el.reader.clientWidth, behavior: smooth ? 'smooth' : 'auto' });
 }
 let readerRaf = 0;
+el.reader.addEventListener('pointerdown', () => { glide = null; });
 el.reader.addEventListener('scroll', () => {
   if (S.builtMode !== 'slide') return;
   cancelAnimationFrame(readerRaf);
@@ -280,6 +290,7 @@ el.reader.addEventListener('scroll', () => {
     const w = el.reader.clientWidth || 1;
     const idx = Math.min(Math.max(Math.round(el.reader.scrollLeft / w), 0), S.n - 1);
     if (idx !== S.cur) onFlip(idx);
+    if (glide && glide.i === idx && Math.abs(el.reader.scrollLeft - idx * w) < 2) glide = null;
   });
 }, { passive: true });
 // tap the left / right edge to turn the page, like an e-reader
@@ -289,30 +300,10 @@ el.reader.addEventListener('click', (e) => {
   else retryPage(S.cur);
 });
 
-// Touch screens: the curl is driven by simple, forgiving gestures instead of a precise corner drag.
-// A short swipe or a tap on the left/right edge turns the page with the animated curl.
-const TOUCH = matchMedia('(pointer: coarse)').matches;
-let gest = null;
-el.stage.addEventListener('pointerdown', (e) => {
-  if (!TOUCH || !S.flip || e.target.closest('button,input,select,a')) { gest = null; return; }
-  gest = { x: e.clientX, y: e.clientY, t: Date.now() };
-});
-el.stage.addEventListener('pointerup', (e) => {
-  const g0 = gest; gest = null;
-  if (!g0 || !S.flip) return;
-  const dx = e.clientX - g0.x, dy = e.clientY - g0.y, dt = Date.now() - g0.t;
-  if (Math.abs(dx) > 28 && Math.abs(dx) > Math.abs(dy) * 1.2) { dx < 0 ? api.next() : api.prev(); }
-  else if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && dt < 400) {
-    const r = el.stage.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width;
-    if (x < 0.32) api.prev(); else if (x > 0.68) api.next();
-  }
-});
-el.stage.addEventListener('pointercancel', () => { gest = null; });
-
 const api = {
-  next() { S.flip ? S.flip.flipNext() : readerGo(S.cur + 1); },
-  prev() { S.flip ? S.flip.flipPrev() : readerGo(S.cur - 1); },
-  go(i) { i = Math.min(Math.max(i, 0), S.n - 1); S.flip ? S.flip.flip(i) : readerGo(i); },
+  next() { S.flip ? S.flip.next() : readerGo(readerAt() + 1); },
+  prev() { S.flip ? S.flip.prev() : readerGo(readerAt() - 1); },
+  go(i) { i = Math.min(Math.max(i, 0), S.n - 1); S.flip ? S.flip.go(i) : readerGo(i); },
 };
 
 /* ---------- lazy page rendering ---------- */
@@ -344,7 +335,7 @@ async function renderPage(i) {
     if (img) {
       img.decoding = 'async'; img.src = url;
       try { await img.decode(); } catch {}                // decode before showing so flipping never stutters
-      if (gen === S.gen) { img.parentElement.classList.remove('err'); img.parentElement.classList.add('ready'); }
+      if (gen === S.gen) { img.parentElement.classList.remove('err'); img.parentElement.classList.add('ready'); S.flip?.refresh(); }
     }
     updatePrep();
     return url;
@@ -413,18 +404,21 @@ window.addEventListener('keydown', (e) => {
 /* ---------- export: one self-contained HTML file ---------- */
 const EXPORT_CSS = `
 *{box-sizing:border-box}html,body{height:100%;margin:0}
-body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(120% 90% at 50% 40%,#241c16,#0e0b09) fixed;color:#f2ebe0;display:flex;flex-direction:column;overflow:hidden}
-#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:36px 56px 8px}
-#host{filter:drop-shadow(0 24px 30px rgba(0,0,0,.65))}
-.page{background:#fff;overflow:hidden}
-#bar{display:flex;align-items:center;justify-content:center;gap:10px;padding:8px 14px 14px;flex-wrap:wrap}
-#bar button{appearance:none;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);color:inherit;border-radius:10px;padding:7px 12px;font:inherit;font-size:14px;cursor:pointer}
-#bar button:hover{background:rgba(255,255,255,.14)}
-#bar button:disabled{opacity:.35;cursor:default}
-#slider{width:min(44vw,480px);accent-color:#e8b04a}
-#count{font-size:14px;color:#a89c8b;min-width:84px;text-align:center}
-#ttl{position:fixed;top:10px;left:0;right:0;text-align:center;font:600 15px Georgia,serif;color:#a89c8b;pointer-events:none;padding:0 70px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@media(max-width:720px){#stage{padding:34px 6px 6px}#slider{width:100%;order:5}}
+body{font-family:"Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;background:linear-gradient(115deg,#fff,#ececec 60%,#dcdcdc);color:#3a3a3a;display:flex;flex-direction:column;overflow:hidden;height:100dvh}
+#stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:48px 40px 14px;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none;overflow:hidden}
+#bar{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 14px calc(14px + env(safe-area-inset-bottom));flex-wrap:wrap;position:relative;z-index:4}
+#bar button{appearance:none;border:1px solid rgba(0,0,0,.12);background:#fff;color:inherit;border-radius:9px;min-width:42px;height:42px;padding:0 12px;font:inherit;font-size:16px;cursor:pointer}
+#bar button:hover{background:#fff}#bar button:disabled{opacity:.35;cursor:default}
+#slider{width:min(40vw,440px);accent-color:#4a4a4a}
+#count{font-size:16px;min-width:76px;text-align:center}
+#ttl{position:fixed;z-index:4;top:14px;left:0;right:0;text-align:center;font-weight:700;font-size:16px;pointer-events:none;padding:0 24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#host{position:relative;flex:none;transition:transform .5s cubic-bezier(.3,.7,.2,1)}
+.slot{position:absolute;top:0;bottom:0;right:0;width:100%;background:#fff}#host{isolation:isolate;flex:none}.slot::before{content:"";position:absolute;inset:0;z-index:-1;box-shadow:0 18px 34px -10px rgba(0,0,0,.4),0 3px 8px rgba(0,0,0,.18)}
+.spread .slot{width:50%}.slot.left{left:0;right:auto}#host:not(.spread) .slot.left,.slot.none{visibility:hidden}
+.page,.page img{position:absolute;inset:0;width:100%;height:100%;display:block}
+.slot::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.15),transparent 7%)}.slot.left::after{background:linear-gradient(270deg,rgba(0,0,0,.15),transparent 7%)}
+.curl{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+@media(max-width:720px){#stage{padding:44px 8px 8px}#slider{width:100%;order:5}}
 `;
 
 // This function is serialised into the exported file, so it must be self-contained.
@@ -444,38 +438,34 @@ function exportViewer(PAGES, RATIO, TITLE) {
     if (h > ah) { h = ah; w = h * RATIO * per; }
     return { w: Math.floor(w), h: Math.floor(h), pw: Math.floor(w / per) };
   }
+  const imgs = PAGES.map((u, i) => { const d = document.createElement('div'), m = new Image(); d.className = 'page'; m.alt = 'Page ' + (i + 1); m.draggable = false; d.appendChild(m); return { d, m }; });
+  // load only the pages around the reader, so big books open quickly
+  function near(i) { for (let k = Math.max(0, i - 4); k <= Math.min(N - 1, i + 6); k++) if (!imgs[k].m.src) { imgs[k].m.onload = () => flip && flip.refresh(); imgs[k].m.src = PAGES[k]; } }
   function build() {
-    if (flip) { try { cur = flip.getCurrentPageIndex(); flip.destroy(); } catch (e) {} }
-    const old = $('book'), fresh = document.createElement('div'); fresh.id = 'book'; if (old) old.replaceWith(fresh); else host.appendChild(fresh);
+    if (flip) { cur = flip.index; flip.destroy(); }
     built = eff(); const f = fit(built);
-    host.style.width = f.w + 'px'; host.style.height = f.h + 'px';
-    flip = new St.PageFlip(fresh, {
-      width: 500, height: Math.round(500 / RATIO), size: 'stretch',
-      minWidth: built === 'single' ? f.pw : 100, maxWidth: 4000, minHeight: 100, maxHeight: 6000,
-      showCover: true, usePortrait: true, startPage: Math.min(cur, N - 1), drawShadow: true,
-      maxShadowOpacity: 0.45, flippingTime: 750, mobileScrollSupport: false, swipeDistance: 25,
-    });
-    flip.loadFromImages(PAGES);
-    flip.on('flip', (e) => ui(e.data));
-    ui(Math.min(cur, N - 1));
+    host.style.width = f.w + 'px'; host.style.height = f.h + 'px'; near(cur);
+    flip = new CurlBook({ stage, host, pages: imgs.map((x) => x.d), ratio: f.w / (built === 'single' ? 1 : 2) / f.h, spread: built === 'spread', start: Math.min(cur, N - 1), onFlip: ui,
+      source: (i) => { const m = imgs[i].m; if (!m.src) near(i); return m.complete && m.naturalWidth ? { key: i, src: m } : null; } });
+    ui(flip.index);
   }
   function ui(i) {
-    cur = i; slider.value = i + 1;
-    count.textContent = (i + 1) + ' / ' + N;
+    cur = i; near(i); slider.value = i + 1; const last = built === 'spread' && i > 0 && i + 1 < N ? i + 1 : i;
+    count.textContent = (last > i ? (i + 1) + '–' + (last + 1) : i + 1) + ' / ' + N;
     $('prev').disabled = $('first').disabled = i <= 0;
-    $('next').disabled = $('last').disabled = i >= N - 1;
+    $('next').disabled = $('last').disabled = last >= N - 1;
     try { localStorage.setItem('fp-pos:' + TITLE + N, String(i)); } catch (e) {}
   }
-  const go = (i) => flip.flip(Math.min(Math.max(i, 0), N - 1));
+  const go = (i) => flip.go(Math.min(Math.max(i, 0), N - 1));
   slider.max = N;
   slider.onchange = () => go(Number(slider.value) - 1);
   $('first').onclick = () => go(0); $('last').onclick = () => go(N - 1);
-  $('prev').onclick = () => flip.flipPrev(); $('next').onclick = () => flip.flipNext();
+  $('prev').onclick = () => flip.prev(); $('next').onclick = () => flip.next();
   $('mode').onclick = () => { mode = mode === 'spread' ? 'single' : 'spread'; try { localStorage.setItem('fp-mode', mode); } catch (e) {} build(); };
   $('full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
   addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); flip.flipNext(); }
-    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); flip.flipPrev(); }
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); flip.next(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); flip.prev(); }
     else if (e.key === 'Home') go(0); else if (e.key === 'End') go(N - 1);
     else if (e.key === 'f' || e.key === 'F') $('full').click();
   });
@@ -488,7 +478,7 @@ $('btnExport').onclick = async () => {
   const gen = S.gen;
   try {
     showOverlay('Preparing pages…', 0);
-    const lib = await (await fetch('./vendor/page-flip.browser.js')).text();
+    const lib = await (await fetch('./curl.js')).text();
     const dataUrls = [];
     for (let i = 0; i < S.n; i++) {
       if (gen !== S.gen) throw new Error('cancelled');
@@ -500,8 +490,8 @@ $('btnExport').onclick = async () => {
     const safeTitle = S.name.replace(/</g, '&lt;');
     const parts = [
       `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeTitle}</title><style>${EXPORT_CSS}</style></head><body>`,
-      `<div id="ttl">${safeTitle}</div><div id="stage"><div id="host"><div id="book"></div></div></div>`,
-      `<div id="bar"><button id="first" title="First">⏮</button><button id="prev" title="Previous">←</button><input id="slider" type="range" min="1" max="1" value="1"><button id="next" title="Next">→</button><button id="last" title="Last">⏭</button><span id="count">1</span><button id="mode" title="Single / spread">▯▯</button><button id="full" title="Fullscreen">⛶</button></div>`,
+      `<div id="ttl">${safeTitle}</div><div id="stage"><div id="host"></div></div>`,
+      `<div id="bar"><button id="first" title="First">«</button><button id="prev" title="Previous">←</button><input id="slider" type="range" min="1" max="1" value="1"><button id="next" title="Next">→</button><button id="last" title="Last">»</button><span id="count">1</span><button id="mode" title="Single / spread">1 | 2</button><button id="full" title="Fullscreen">Full</button></div>`,
       `<script>`, lib.replace(/<\/script/gi, '<\\/script'), `</script>`,
       `<script>const PAGES=[`,
     ];
@@ -559,10 +549,10 @@ window.FlipReader = {
   loadFile,
   goto: (i) => api.go(i),
   activate: () => layout(),
+  refresh: () => S.flip?.refresh(),
   get bookId() { return S.bookId; },
   get n() { return S.n; },
   get page() { return S.cur; },
   get mode() { return S.builtMode; },
   pageEl: (i) => (S.imgs[i] ? S.imgs[i].parentElement : null),
-  useReaderMode() { if (S.builtMode !== 'slide') { S.mode = 'slide'; store.set('mode', 'slide'); modeIconPath(); if (S.pdf) buildBook(); } },
 };

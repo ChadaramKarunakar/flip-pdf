@@ -12,7 +12,7 @@ Free, runs fully on your device, no uploads, no watermark, no page limit.
 - **Windows:** double-click `start.bat`
 - **Mac / Linux:** run `./start.sh`
 
-Opens http://localhost:8765. Needs Python 3 or Node.js (either one). pdf.js and StPageFlip are bundled in `vendor/`, so it works offline.
+Opens http://localhost:8765. Needs Python 3 or Node.js (either one). pdf.js, the page curl and the fonts are bundled, so it works offline.
 
 ## Use it
 1. Drop your PDF on the page (or click **Choose a PDF**).
@@ -45,7 +45,7 @@ so installed copies refresh.
   the current one in memory, so big novels stay smooth.
 - Pages are images, so text isn't selectable (layout stays exact).
 - Don't open `index.html` by double-clicking; browsers block the PDF engine on `file://`. Use the start script.
-- Libraries: pdf.js (Apache-2.0, legacy build for wide browser support), StPageFlip (MIT).
+- Libraries: pdf.js (Apache-2.0, legacy build for wide browser support), the page curl is our own (curl.js, WebGL). Font: TeX Gyre Pagella (GUST Font License).
 
 
 ## Library (v2)
