@@ -394,3 +394,4 @@ body[data-theme=dark] .pick input:checked+span{background:#343438}
   .cstage{height:calc(100dvh - 250px);margin:0 -16px}.cbar #cpos{flex:1;min-width:0}.paper{padding:18px;border-radius:18px;margin:0 -8px;width:calc(100% + 16px)}.facts4 b{font-size:19px}.facts4 div{font-size:14px}
   .x.share{top:calc(12px + env(safe-area-inset-top))}body.view-reader #btnShare{display:none!important}.spick legend{width:104px}
 }
+.pp{display:flex;gap:12px;align-items:center;color:var(--ink)!important}.pp small{color:var(--muted);overflow-wrap:anywhere}.code-out{font-size:28px;letter-spacing:.12em;text-align:center;margin:0;user-select:all;color:var(--strong)}#comBody .rpage>.searchbox{width:100%;margin:8px 0}

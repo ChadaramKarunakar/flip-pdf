@@ -14,7 +14,7 @@ const store = {
   set: (k, v) => { try { localStorage.setItem('flippdf:' + k, v); } catch {} },
 };
 
-const BUILD = 8;
+const BUILD = 9;
 const STATUS = { unread: 'Unread', reading: 'Reading', later: 'Read later', finished: 'Finished' };
 const FILTERS = { all: 'All books', reading: 'Reading now', later: 'Read later', finished: 'Finished', fav: 'Favorites' };
 const PRIORITY = { 1: 'High', 2: 'Normal', 3: 'Low' };

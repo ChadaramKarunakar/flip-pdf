@@ -24,31 +24,30 @@ async function loadMe() {
 // runs an action, showing any problem as a message
 const act = async (f, busyText) => { try { if (busyText) X.busy(busyText); return await f(); } catch (e) { X.toast(e.message, 5000); return null; } finally { if (busyText) X.unbusy(); } };
 
-/* ---------- sign in ---------- */
-function signIn(why = 'Sign in to publish, review and follow authors.') {
+/* ---------- accounts ---------- */
+// only a stretched version of the password is ever sent
+async function stretch(email, pw) {
+  if (pw.length < 8) throw new Error('Passwords have at least 8 characters'); const t = new TextEncoder(), k = await crypto.subtle.importKey('raw', t.encode(pw.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+  return [...new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: t.encode('flip-pdf:' + email.trim().toLowerCase()), iterations: 600000 }, k, 256))].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+function signIn(why = 'Join to publish, review and follow authors.') {
   return new Promise((done) => {
-    let email = '', d;
-    const end = (ok) => { X.closeDialog(); X.menu(); done(ok); };
-    const say = (m) => { const p = d.querySelector('.err'); p.textContent = m; p.hidden = !m; };
-    const step = (html, submit) => {
-      d = X.openDialog(`<form class="dform">${html}<p class="err" role="alert" hidden></p><div class="dlg-btns"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Continue</button></div></form>`);
-      d.onclick = (e) => { if (e.target.closest('[data-x]')) end(false); };
-      const f = d.querySelector('form'), b = f.querySelector('.primary'); f.querySelector('input')?.focus();
-      f.onsubmit = async (e) => { e.preventDefault(); b.disabled = true; say(''); try { await submit(new FormData(f)); } catch (x) { say(x.message); b.disabled = false; } };
+    let email = '', d; const end = (ok) => { X.closeDialog(); X.menu(); done(ok); };
+    const mail = () => `<label class="fld">Email<input name="email" type="email" autocomplete="email" required maxlength="200" value="${esc(email)}"></label>`, pw = (l, a) => `<label class="fld">${l}<input name="pass" type="password" autocomplete="${a}" required minlength="8" maxlength="200"></label>`;
+    const step = (html, ok, links, send) => {
+      d = X.openDialog(`<form class="dform">${html}<p class="err" role="alert" hidden></p><div class="dlg-btns"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">${ok}</button></div><div>${links.map(([k, l]) => `<button type="button" class="quiet" data-go="${k}">${l}</button>`).join('')}</div></form>`);
+      const f = d.querySelector('form'), b = f.querySelector('.primary'), p = f.querySelector('.err'); f.querySelector('input')?.focus();
+      d.onclick = (e) => { const g = e.target.closest('[data-go]'); if (g) { email = f.elements.email.value; go[g.dataset.go](); } else if (e.target.closest('[data-x]')) end(false); };
+      f.onsubmit = async (e) => { e.preventDefault(); b.disabled = true; p.hidden = true; try { const x = new FormData(f); email = x.get('email').trim(); await send(x, await stretch(email, x.get('pass'))); await loadMe(); end(true); } catch (x) { p.textContent = x.message; p.hidden = false; b.disabled = false; } };
     };
-    const one = () => step(`<h3>Sign in</h3><p class="dlg-note">${esc(why)} We’ll email you a code, so there’s no password.</p><label class="fld">Email<input name="email" type="email" autocomplete="email" required maxlength="200" value="${esc(email)}"></label>`, async (f) => {
-      email = f.get('email').trim(); const r = await api('POST', 'auth/start', { email }); two(r.dev);
-    });
-    const two = (dev) => step(`<h3>Check your email</h3><p class="dlg-note">We sent a 6-digit code to ${esc(email)}. It may land in spam.</p><label class="fld">Code<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="8" class="code-in" value="${esc(dev || '')}"></label>`, async (f) => {
-      await api('POST', 'auth/verify', { email, code: f.get('code') }); await loadMe(); if (me?.ready) end(true); else three();
-    });
-    const three = () => step(`<h3>Your author profile</h3><p class="dlg-note">This is what readers see. Your email stays private.</p>
-      <label class="fld">Pen name<input name="name" required maxlength="40"></label><label class="fld">Username<input name="handle" required pattern="[A-Za-z0-9_]{3,24}" title="3 to 24 letters, numbers or _" maxlength="24" autocapitalize="none"></label>
-      <label class="tick"><input type="checkbox" name="agree" required><span>I’m 18 or older and I accept the <a href="#/rules" target="_blank">community rules</a></span></label>`, async (f) => {
-      await api('PUT', 'me', { name: f.get('name'), handle: f.get('handle'), agree: true }); await loadMe(); end(true);
-    });
-    if (me && !me.ready) three(); else one();
-  });
+    const go = {
+      join: () => step(`<h3>Create your profile</h3><p class="dlg-note">${esc(why)} Readers see your pen name. Only the site owner sees your email.</p><label class="fld">Pen name<input name="name" required maxlength="40" autocomplete="nickname"></label><label class="fld">Username<input name="handle" required pattern="[A-Za-z0-9_]{3,24}" title="3 to 24 letters, numbers or _" maxlength="24" autocapitalize="none"></label>${mail()}${pw('Password, 8 characters or more', 'new-password')}
+        <label class="tick"><input type="checkbox" name="agree" required><span>I’m 18 or older and I accept the <a class="lnk" href="#/rules" target="_blank">community rules</a></span></label>`, 'Join', [['in', 'I already have an account']], (f, pass) => api('POST', 'auth/register', { name: f.get('name'), handle: f.get('handle'), email, pass, agree: true })),
+      in: () => step(`<h3>Sign in</h3>${mail()}${pw('Password', 'current-password')}`, 'Sign in', [['join', 'Create a profile'], ['code', 'I have a reset code'], ], (f, pass) => api('POST', 'auth/login', { email, pass })),
+      code: () => step(`<h3>Reset your password</h3><p class="dlg-note">Ask the site owner for a reset code.</p>${mail()}<label class="fld">Reset code<input name="code" required maxlength="20" autocomplete="off"></label>${pw('New password', 'new-password')}`, 'Save and sign in', [['in', 'Back to sign in']], (f, pass) => api('POST', 'auth/reset', { email, code: f.get('code'), pass })),
+    };
+    (ls.get('joined') ? go.in : go.join)();
+  }).then((ok) => { if (ok) ls.set('joined', '1'); return ok; });
 }
 const need = async (why) => (me?.ready ? true : signIn(why));
 
@@ -127,7 +126,7 @@ const V = {
       ${d.works.filter((w) => w.returned || w.waiting || w.note).map((w) => `<a class="note-card" href="#/edit/${w.id}"><b>${esc(w.title)}</b>: ${w.status === 'removed' ? 'taken down. ' + esc(w.note) : w.returned ? 'the reviewer asked for changes.' : w.waiting ? 'waiting for approval.' : esc(w.note)}</a>`).join('')}
       <h3>Feedback on your work</h3>${d.feedback.map((f) => `<a class="talk" href="#/${f.chapter ? 'ch/' + f.chapter : 'work/' + f.work}"><div><b>${esc(f.name)}</b><span>${{ critique: 'critique', review: 'review', comment: 'comment' }[f.kind]} on ${esc(f.title)}, ${ago(f.created)}</span></div><p>${esc((f.body || '').trim().slice(0, 240))}</p></a>`).join('') || '<p class="s-info">Reviews, critiques and comments will show up here.</p>'}
       ${d.saved.length ? `<h3>Saved to read</h3>${shelves(d.saved)}` : ''}${d.following.length ? `<h3>From authors you follow</h3>${shelves(d.following)}` : ''}
-      <p class="s-info">Picture space used: ${(d.used / 1048576).toFixed(1)} of ${Math.round(d.space / 1048576)} MB</p><button class="quiet" data-c="signout">Sign out</button><button class="quiet danger" data-c="delMe">Delete my account</button>`);
+      <p class="s-info">Picture space used: ${(d.used / 1048576).toFixed(1)} of ${Math.round(d.space / 1048576)} MB</p><button class="quiet" data-c="signout">Sign out</button><button class="quiet" data-c="passwd">Change password</button><button class="quiet danger" data-c="delMe">Delete my account</button>`);
   },
   async new() { if (!(await need('Sign in to publish your work.'))) { location.replace('#/discover'); return; } const from = V.from; paint(back('#/studio', 'My works') + workForm({ kind: from?.kind || 'story', title: from?.title || '', critics: 1, dir: 'ltr', genre: 'Other' }, true)); },
   async edit(id) {
@@ -155,7 +154,7 @@ const V = {
   },
   async queue() {
     if (!me?.admin) { location.replace('#/discover'); return; } const d = await api('GET', 'admin/queue'); V.now = d; waiting = d.chapters.length + d.works.length + d.reports.length; X.menu();
-    paint(`<div class="rpage">${waiting ? '' : empty('All caught up', 'New chapters, edits and reports will wait here for you.')}
+    paint(`<div class="rpage"><div class="hrow start"><a class="btn" href="#/people">People</a></div>${waiting ? '' : empty('All caught up', 'New chapters, edits and reports will wait here for you.')}
       ${d.chapters.length ? `<h3>Chapters to approve</h3>${d.chapters.map((c) => `<a class="talk" href="#/check/${c.id}"><div><b>${esc(c.wtitle)}: ${esc(c.title)}</b><span>${c.edited ? 'edit' : c.wstatus === 'live' ? 'new chapter' : 'new ' + c.kind}</span></div><p>By ${esc(c.name)} (@${esc(c.handle)}), ${esc(c.genre)}</p></a>`).join('')}` : ''}
       ${d.works.length ? `<h3>Changed details</h3>${d.works.map((w, i) => `<div class="talk"><div><b>${esc(w.title)}</b><span>by ${esc(w.name)}</span></div>${w.next.cover ? `<div class="covrow"><div class="cover" style="--r:.68"><img src="${img(w.next.cover)}" alt="New cover"></div></div>` : ''}${['title', 'blurb', 'genre', 'tags', 'ask'].filter((k) => k in w.next && w.next[k] !== w[k]).map((k) => `<p><b>${{ title: 'Title', blurb: 'Description', genre: 'Genre', tags: 'Tags', ask: 'Question for critics' }[k]}:</b> ${esc(w.next[k])}</p>`).join('')}<div class="d-btns"><button class="btn primary" data-c="okWork" data-v="${i}">Approve</button><button class="btn" data-c="noWork" data-v="${i}">Send back</button></div></div>`).join('')}` : ''}
       ${d.reports.length ? `<h3>Reports</h3>${d.reports.map((r) => `<div class="talk"><div><b>${esc(r.reason)}</b><span>${ago(r.created)}, from ${esc(r.name)}</span></div><p>${r.what == null ? 'Already gone' : `${r.kind}: ${esc(r.what.slice(0, 300))}`}</p><div class="d-btns">${r.work ? `<a class="btn" href="#/${r.chapter ? 'ch/' + r.chapter : 'work/' + r.work}">Look</a><button class="btn danger" data-c="takedown" data-k="${r.kind}" data-v="${r.target}">Remove it</button>` : ''}<button class="btn" data-c="dismiss" data-v="${r.id}">Dismiss</button></div></div>`).join('')}` : ''}</div>`);
@@ -167,17 +166,27 @@ const V = {
       <h2 class="chead">${esc(v.title)}</h2>${c.kind === 'story' ? `<article class="prose read">${prose(v.body)}</article>` : `<div class="strip">${d.pages.map((p, i) => `<img src="${img(p.id)}" width="${p.w}" height="${p.h}" loading="lazy" alt="Page ${i + 1}">`).join('')}</div>`}
       <div class="d-btns foot"><button class="btn primary" data-c="okCh">Approve and publish</button><button class="btn" data-c="noCh">Send back with a note</button></div></div>`);
   },
+  async people() {
+    if (!me?.admin) { location.replace('#/discover'); return; } const d = await api('GET', 'admin/people?q=' + encodeURIComponent(V.pq || '')); V.now = d;
+    paint(`<div class="rpage"><div class="hrow">${back('#/queue', 'Review queue')}</div><form class="searchbox" data-form="people">${X.icon('look2', 20)}<input type="search" name="q" value="${esc(V.pq || '')}" placeholder="Search name, username or email" aria-label="Search people"></form><p class="s-info">Emails aren’t verified, so treat them as what the person typed.</p>
+      ${d.people.map((p, i) => `<div class="talk"><div><span class="pp">${face(p)}<span><b>${esc(p.name)}</b> ${p.banned ? '(closed)' : `<a class="lnk" href="#/author/${esc(p.handle)}">@${esc(p.handle)}</a>`}<br><small>${esc(p.email)}</small></span></span><span>joined ${ago(p.created)}</span></div><p>${many(p.works, 'work')}, ${many(p.posts, 'review')} and comments</p><div class="d-btns">${p.you ? '<span class="s-info">This is you</span>' : p.banned ? `<button class="btn" data-c="forget" data-v="${i}">Let this email join again</button>` : `<button class="btn" data-c="resetPw" data-v="${i}">Reset password</button><button class="btn danger" data-c="banUser" data-v="${i}">Remove account</button>`}</div></div>`).join('') || '<p class="s-info">Nobody found.</p>'}</div>`);
+  },
+  async admin() {
+    if (me?.admin) { location.replace('#/queue'); return; }
+    if (!me) { paint(empty('Site owner', 'Sign in or create your own account first, then enter your admin key.', '<button class="btn primary big" data-c="signin">Sign in</button>')); return; }
+    paint(`<div class="rpage"><form data-form="unlock" class="wform"><p>Enter the admin key you set in Cloudflare. You only do this once on your account.</p><label class="fld">Admin key<input name="key" type="password" required maxlength="200" autocomplete="off"></label><div class="d-btns"><button class="btn primary">Unlock admin tools</button></div></form></div>`);
+  },
   async rules() {
     title('Community rules');
     paint(`<div class="rpage prose sm"><p>Flip PDF is for sharing work you made and helping each other get better.</p><h3>What you can publish</h3><p>Only publish stories, comics or art that you created or have permission to share. Don’t upload scans, translations or copies of someone else’s book or manga.</p>
       <h3>What isn’t allowed</h3><p>Sexual content of any kind, anything that sexualises minors, hate or harassment, threats, private information about real people, and spam. Mark violence or heavy themes as “teens and up”.</p>
       <h3>How to be a good critic</h3><p>Critique the work, not the person. Say what works, then what could be better, and give an example.</p>
       <h3>Your work stays yours</h3><p>You keep all rights. You let Flip PDF show the work here until you delete it. Deleting a work removes it, its comments and its reviews. You can delete your whole account from My works.</p>
-      <h3>Review and reports</h3><p>The site owner reads every chapter before it goes public and can take work down. Use Report on any work, review or comment that breaks these rules, including a copy of your own work.</p><h3>Your data</h3><p>We store your email to sign you in, plus your profile and what you post. Your email is never shown to others.</p></div>`);
+      <h3>Review and reports</h3><p>The site owner reads every chapter before it goes public and can take work down. Use Report on any work, review or comment that breaks these rules, including a copy of your own work.</p><h3>Your data</h3><p>We store your email, your profile and what you post. Only the site owner can see your email. Your password never leaves your device in readable form.</p></div>`);
   },
 };
 V.home = V.discover;
-const TITLES = { discover: 'Discover', studio: 'My works', new: 'New work', queue: 'Review queue' };
+const TITLES = { people: 'People', admin: 'Admin',  discover: 'Discover', studio: 'My works', new: 'New work', queue: 'Review queue' };
 function title(t) { $('libTitle').textContent = t; document.title = `${t} — Flip PDF`; }
 function paint(h) { $('comBody').innerHTML = h; }
 function tidy() { if (book) { book.destroy(); book = null; } if (onKey) { removeEventListener('keydown', onKey); onKey = null; } }
@@ -322,6 +331,13 @@ const C = {
       let avatar; const p = f.get('pic'); if (p?.size) { const m = await createImageBitmap(p), s = Math.min(m.width, m.height), c = document.createElement('canvas'); c.width = c.height = 320; c.getContext('2d').drawImage(m, (m.width - s) / 2, (m.height - s) / 2, s, s, 0, 0, 320, 320); avatar = await squeeze(c, 320, 320, 320, 60000); }
       const h = f.get('handle').trim().toLowerCase(); await api('PUT', 'me', { name: f.get('name'), handle: h, bio: f.get('bio'), avatar }); await loadMe(); if (location.hash === '#/author/' + h) show(); else location.hash = '#/author/' + h; });
   },
+  async passwd() {
+    form('<h3>Change password</h3><label class="fld">Current password<input name="old" type="password" required autocomplete="current-password"></label><label class="fld">New password<input name="pass" type="password" required minlength="8" maxlength="200" autocomplete="new-password"></label>', 'Change', async (f) => { await api('POST', 'auth/password', { old: await stretch(me.email, f.get('old')), pass: await stretch(me.email, f.get('pass')) }); X.toast('Password changed. Other devices are signed out.'); });
+  },
+  async resetPw(b) { const p = V.now.people[b.dataset.v]; if (!(await X.confirmBox({ title: `Reset ${p.name}’s password?`, msg: 'You get a one-time code to give them. Make sure you’re really talking to this person, because the code opens their account.', ok: 'Make a code' }))) return;
+    const r = await act(() => api('POST', 'admin/person', { id: p.id, do: 'reset' })); if (r) X.openDialog(`<h3>Reset code for ${esc(p.name)}</h3><p class="code-out">${esc(r.code)}</p><p class="dlg-note">They choose Sign in, then “I have a reset code”. It works once, for 2 days.</p><div class="dlg-btns"><button class="btn" data-x>Done</button></div>`).onclick = (e) => { if (e.target.closest('[data-x]')) X.closeDialog(); }; },
+  async banUser(b) { const p = V.now.people[b.dataset.v]; if (await X.confirmBox({ title: `Remove ${p.name}?`, msg: 'Their works, reviews and comments are deleted for good, and this email can’t join again.', ok: 'Remove account', danger: true })) { await act(() => api('POST', 'admin/person', { id: p.id, do: 'ban' })); show(); } },
+  async forget(b) { await act(() => api('POST', 'admin/person', { id: V.now.people[b.dataset.v].id, do: 'forget' })); show(); },
   async delMe() { if (await X.confirmBox({ title: 'Delete your account?', msg: 'Your profile, works, reviews and comments are removed for good. Books in your own library stay on this device.', ok: 'Delete everything', danger: true })) await act(async () => { await api('DELETE', 'me'); me = null; X.menu(); X.toast('Your account is gone'); location.hash = '#/discover'; }); },
   async addCh(b) { const r = await act(() => api('POST', `works/${b.dataset.v}/chapters`, {})); if (r) location.hash = '#/write/' + r.id; },
   async setCover(b) { const [f] = await pick('image/*'); if (!f) return; const r = await act(async () => { const m = await createImageBitmap(f); return api('POST', `works/${b.dataset.v}/cover`, await squeeze(m, m.width, m.height, 640, 120000)); }, 'Saving cover…'); if (r) { X.toast(r.waiting ? 'Sent. The new cover shows once it’s approved.' : 'Cover saved'); keep(); } },
@@ -351,6 +367,8 @@ async function putText(f) {
 const F = {
   search(f) { S.q = f.get('q').trim(); $('found').innerHTML = '<div class="spinner mid"></div>'; act(() => V.find(0)); },
   say(f, el) { post(V.now.chapter.id, f.get('body'), null).then(() => el.isConnected && el.reset()); },
+  people(f) { V.pq = f.get('q').trim(); show(); },
+  unlock(f) { act(async () => { await api('POST', 'auth/admin', { key: f.get('key') }); await loadMe(); X.toast('Admin tools are on'); location.hash = '#/queue'; }); },
   chapter() { act(async () => { await saveCh(); keep(); }); },
   async work(f) {
     const b = { ...Object.fromEntries(f), critics: !!f.get('critics'), teen: !!f.get('teen'), done: !!f.get('done') };
@@ -363,14 +381,14 @@ function click(e) { const b = e.target.closest('[data-c]'); if (b && C[b.dataset
 async function keep() { const y = $('viewCom').scrollTop; await show(); $('viewCom').scrollTop = y; }
 async function show(r = V.route) {
   V.route = r; const t = ++turn; tidy(); V.pos = null; if (TITLES[r.name]) title(TITLES[r.name]);
-  document.body.classList.toggle('com-deep', !['discover', 'studio', 'queue'].includes(r.name));
+  document.body.classList.toggle('com-deep', !['discover', 'studio', 'queue', 'people'].includes(r.name));
   if (!$('comBody').children.length || V.last !== r.name + r.key) { paint('<div class="spinner mid"></div>'); $('viewCom').scrollTop = 0; } V.last = r.name + r.key;
   try { if (state !== 'on') await loadMe(); if (state === 'setup' && r.name !== 'rules') throw Object.assign(new Error(), { setup: 1 }); if (t !== turn) return; await V[r.name](r.key); if (V.then && r.name === 'write') { const f = V.then; V.then = null; await f(); } }
   catch (e) { if (t !== turn) return; paint(e.setup ? empty('Publishing opens soon', 'Your library works as normal. Stories, comics and reviews appear here once the site owner switches them on.') : empty(e.code === 404 ? 'That page isn’t here' : 'Couldn’t load this', esc(e.message), e.code === 404 ? '<a class="btn" href="#/discover">Go to Discover</a>' : '<button class="btn" data-c="retry">Try again</button>')); }
 }
 C.retry = () => show();
 
-export const PAGES = ['discover', 'work', 'ch', 'author', 'studio', 'new', 'edit', 'write', 'queue', 'check', 'rules'];
+export const PAGES = ['people', 'admin', 'discover', 'work', 'ch', 'author', 'studio', 'new', 'edit', 'write', 'queue', 'check', 'rules'];
 export function initCommunity(tools) {
   X = tools; ({ $, esc } = tools); const el = $('viewCom');
   el.addEventListener('click', click);

@@ -76,13 +76,13 @@ The first time you press **H** (highlight) in a book, Flip PDF asks whether to a
 
 Readers can use the library without any of this. To switch publishing on, in the Cloudflare dashboard:
 
-1. **Database:** Storage & databases → D1 → Create, name it `flip-pdf`. Then Workers & Pages → flip-pdf → Settings → Bindings → Add → D1 database. Variable name `DB`, database `flip-pdf`. Tables are created by themselves.
-2. **Email:** create a free [Brevo](https://www.brevo.com) account, verify your sender address, and create an API key.
-3. **Variables:** Pages project → Settings → Variables and Secrets (Production). Add `BREVO_API_KEY` as a secret, `MAIL_FROM` (the sender you verified) and `ADMIN_EMAIL` (your sign-in email, which gets the Review queue).
-4. Redeploy: Deployments → latest → Retry deployment.
+1. **Database:** Storage & databases, D1, Create, name it `flip-pdf`. Then your Pages project, Settings, Bindings, Add, D1 database. Variable name `DB`, database `flip-pdf`. Tables are created by themselves.
+2. **Admin key:** Pages project, Settings, Variables and Secrets (Production). Add a secret called `ADMIN_KEY` with a long random value, 16 characters or more. Never put it in this repo or share it.
+3. **Redeploy:** Deployments, latest, Retry deployment.
+4. On the site, create your own profile, open `/#/admin` and enter the key once. The Review queue and People pages appear in your menu.
 
-`RESEND_API_KEY` works instead of Brevo if you own a domain. Never put keys in this repo.
+Authors register with a pen name, username, email and password. Emails are not verified. If someone forgets a password, open People, choose Reset password, and give them the code. Changing `ADMIN_KEY` removes admin rights from every account until the new key is entered.
 
 Limits, set at the top of `functions/api/[[path]].js`: 60 pages per comic chapter, 40 MB of pictures per author, 430 MB in total (D1's free database stops at 500 MB), 120,000 characters per story chapter.
 
-Test locally: `npx wrangler pages dev . --d1 DB=flip -b ADMIN_EMAIL=you@example.com -b DEV_CODES=1`. Sign-in codes are filled in for you, on localhost only.
+Test locally: `npx wrangler pages dev . --d1 DB=flip -b ADMIN_KEY=local-admin-key-123`.

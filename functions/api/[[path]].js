@@ -1,11 +1,11 @@
 // Flip PDF publishing server (Cloudflare Pages Functions + D1). Every /api/* request lands here.
-// Needs: D1 binding "DB"; variables ADMIN_EMAIL, MAIL_FROM and BREVO_API_KEY (or RESEND_API_KEY). See README.
+// Needs: D1 binding "DB" and a secret ADMIN_KEY (16+ characters) that unlocks the site owner's tools. See README.
 const MB = 1048576;
 const LIMIT = { image: 420000, authorBytes: 40 * MB, totalBytes: 430 * MB, pages: 60, text: 120000, works: 30, chapters: 200 };
 const GENRES = ['Fantasy', 'Romance', 'Action', 'Adventure', 'Mystery', 'Thriller', 'Horror', 'Sci-fi', 'Drama', 'Comedy', 'Slice of life', 'Historical', 'Poetry', 'Non-fiction', 'Other'];
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,handle TEXT UNIQUE,name TEXT,bio TEXT DEFAULT '',avatar TEXT,agreed INTEGER DEFAULT 0,banned INTEGER DEFAULT 0,created INTEGER)
-CREATE TABLE IF NOT EXISTS codes(email TEXT PRIMARY KEY,salt TEXT,hash TEXT,exp INTEGER,tries INTEGER DEFAULT 0)
+CREATE TABLE IF NOT EXISTS logins(uid TEXT PRIMARY KEY,salt TEXT NOT NULL,hash TEXT NOT NULL,adm TEXT,reset TEXT,rexp INTEGER,tries INTEGER DEFAULT 0)
 CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,uid TEXT NOT NULL,exp INTEGER)
 CREATE TABLE IF NOT EXISTS hits(k TEXT,t INTEGER)
 CREATE TABLE IF NOT EXISTS works(id TEXT PRIMARY KEY,uid TEXT NOT NULL,kind TEXT,title TEXT,blurb TEXT DEFAULT '',genre TEXT,tags TEXT DEFAULT '',teen INTEGER DEFAULT 0,dir TEXT DEFAULT 'ltr',status TEXT DEFAULT 'draft',done INTEGER DEFAULT 0,critics INTEGER DEFAULT 1,ask TEXT DEFAULT '',cover TEXT,next TEXT,note TEXT,reads INTEGER DEFAULT 0,created INTEGER,updated INTEGER,published INTEGER)
@@ -79,23 +79,25 @@ class Api {
   async who() {
     const t = (this.req.headers.get('cookie') || '').match(/(?:^|;\s*)flip_s=([0-9a-f]{64})/); if (!t) return;
     this.tok = await sha(t[1]);
-    const u = await this.one('SELECT u.* FROM sessions s JOIN users u ON u.id=s.uid WHERE s.hash=? AND s.exp>?', this.tok, now());
-    if (u && !u.banned) { this.me = u; u.admin = !!this.env.ADMIN_EMAIL && u.email === this.env.ADMIN_EMAIL.trim().toLowerCase(); }
+    const u = await this.one('SELECT u.*,l.adm FROM sessions s JOIN users u ON u.id=s.uid JOIN logins l ON l.uid=u.id WHERE s.hash=? AND s.exp>?', this.tok, now());
+    if (u && !u.banned) { this.me = u; u.admin = !!u.adm && u.adm === await this.keyHash(); delete u.adm; }
   }
+  // admin rights are tied to the current key, so changing ADMIN_KEY removes them from everyone at once
+  async keyHash() { const k = String(this.env.ADMIN_KEY || '').trim(); return k.length >= 16 ? sha('admin' + k) : null; }
   need() { if (!this.me) no(401, 'Sign in first'); if (!this.me.handle || !this.me.agreed) no(403, 'Finish your profile first'); return this.me; }
   admin() { if (!this.me?.admin) no(404, 'Not found'); }
   async limit(k, max, ms, msg = 'Too many tries. Wait a while, then try again.') {
     const n = await this.one('SELECT COUNT(*) c FROM hits WHERE k=? AND t>?', k, now() - ms); if (n.c >= max) no(429, msg);
     await this.run('INSERT INTO hits VALUES(?,?)', k, now());
-    if (Math.random() < 0.03) this.ctx.waitUntil(this.db.batch([this.q('DELETE FROM hits WHERE t<?', now() - 864e5), this.q('DELETE FROM sessions WHERE exp<?', now()), this.q('DELETE FROM codes WHERE exp<?', now())]));
+    if (Math.random() < 0.03) this.ctx.waitUntil(this.db.batch([this.q('DELETE FROM hits WHERE t<?', now() - 864e5), this.q('DELETE FROM sessions WHERE exp<?', now())]));
   }
   cookie(v, age) { return `flip_s=${v}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${this.url.protocol === 'https:' ? '; Secure' : ''}`; }
 
   async go(m, p) {
     const [a, id, sub] = p, k = `${m} ${a}${id ? '/:id' : ''}${sub ? '/' + sub : ''}`;
     if (p.length > 3) no(404, 'Not found');
-    if (a === 'auth' && m === 'POST') { if (id === 'start') return this.start(); if (id === 'verify') return this.verify(); if (id === 'out') return this.out(); }
-    if (a === 'admin') { this.admin(); if (m === 'GET' && id === 'queue') return this.queue(); if (m === 'POST' && id === 'decide') return this.decide(); if (m === 'POST' && id === 'remove') return this.takeDown(); if (m === 'POST' && id === 'dismiss') { await this.run('DELETE FROM reports WHERE id=?', String((await this.body()).id)); return json({ ok: 1 }); } }
+    if (a === 'auth' && m === 'POST') { const f = { register: 'register', login: 'login', reset: 'reset', password: 'password', admin: 'unlock', out: 'out' }; if (Object.hasOwn(f, id) && !sub) return this[f[id]](); no(404, 'Not found'); }
+    if (a === 'admin') { this.admin(); if (m === 'GET' && id === 'queue') return this.queue(); if (m === 'GET' && id === 'people') return this.people(); if (m === 'POST' && id === 'person') return this.person(); if (m === 'POST' && id === 'decide') return this.decide(); if (m === 'POST' && id === 'remove') return this.takeDown(); if (m === 'POST' && id === 'dismiss') { await this.run('DELETE FROM reports WHERE id=?', String((await this.body()).id)); return json({ ok: 1 }); } }
     const map = {
       'GET me': 'getMe', 'PUT me': 'putMe', 'DELETE me': 'delMe', 'GET mine': 'mine',
       'GET works': 'list', 'POST works': 'addWork', 'GET works/:id': 'getWork', 'PUT works/:id': 'putWork', 'DELETE works/:id': 'delWork',
@@ -109,39 +111,53 @@ class Api {
     return this[map[k]](id);
   }
 
-  /* ---------- sign-in: a six-digit code by email ---------- */
-  async start() {
-    const email = str((await this.body()).email, 200, 'Email', true).toLowerCase();
-    if (!/^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]{2,}$/.test(email)) no(400, 'That email address doesn’t look right');
-    const ip = await sha('ip' + (this.req.headers.get('cf-connecting-ip') || 'local'));
-    await this.limit('ip' + ip.slice(0, 24), 15, 36e5); await this.limit('em' + email, 5, 36e5);
-    await this.limit('mail', 280, 864e5, 'Too many sign-ins today. Try again tomorrow.');
-    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0'), salt = rid(8);
-    await this.run('INSERT OR REPLACE INTO codes VALUES(?,?,?,?,0)', email, salt, await sha(salt + code), now() + 6e5);
-    const local = ['localhost', '127.0.0.1'].includes(this.url.hostname);
-    if (local && this.env.DEV_CODES === '1') return json({ ok: 1, dev: code });
-    await this.mail(email, `${code} is your Flip PDF code`, `Your Flip PDF sign-in code is ${code}\n\nIt works for 10 minutes. If you didn't ask for it, ignore this email.`);
-    return json({ ok: 1 });
+  /* ---------- accounts: email and password. Emails are NOT verified, so they never prove who someone is ---------- */
+  // the browser stretches the password (PBKDF2, 600,000 rounds) and sends only the result, which is salted and hashed again here
+  pass(v) { const s = String(v || ''); if (!/^[0-9a-f]{64}$/.test(s)) no(400, 'Choose a password of at least 8 characters'); return s; }
+  mailIn(v) { const e = str(v, 200, 'Email', true).toLowerCase(); if (!/^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]{2,}$/.test(e)) no(400, 'That email address doesn’t look right'); return e; }
+  async ip() { return (await sha('ip' + (this.req.headers.get('cf-connecting-ip') || 'local'))).slice(0, 24); }
+  async session(uid) { const tok = rid(32); await this.run('INSERT INTO sessions VALUES(?,?,?)', await sha(tok), uid, now() + 90 * 864e5); return json({ ok: 1 }, 200, { 'set-cookie': this.cookie(tok, 90 * 86400) }); }
+  names(b) {
+    const name = str(b.name, 40, 'Pen name', true), handle = str(b.handle, 24, 'Username', true).toLowerCase().replace(/^@/, '');
+    if (!/^[a-z0-9_]{3,24}$/.test(handle) || /^(admin|flip_?pdf|support|moderator|official)$/.test(handle)) no(400, 'Pick a username of 3–24 letters, numbers or _');
+    return { name, handle };
   }
-  async mail(to, subject, text) {
-    const { BREVO_API_KEY: b, RESEND_API_KEY: r, MAIL_FROM: from } = this.env;
-    if (!from || !(b || r)) no(503, 'Sign-in emails aren’t set up yet.');
-    const res = b
-      ? await fetch('https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'api-key': b, 'content-type': 'application/json' }, body: JSON.stringify({ sender: { name: 'Flip PDF', email: from }, to: [{ email: to }], subject, textContent: text }) })
-      : await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: `Bearer ${r}`, 'content-type': 'application/json' }, body: JSON.stringify({ from: `Flip PDF <${from}>`, to: [to], subject, text }) });
-    if (!res.ok) { console.error('mail', res.status, (await res.text()).slice(0, 300)); no(502, 'The email couldn’t be sent. Try again in a few minutes.'); }
+  async register() {
+    const b = await this.body(), { name, handle } = this.names(b), email = this.mailIn(b.email), p = this.pass(b.pass);
+    if (b.agree !== true) no(400, 'Please confirm your age and accept the rules');
+    await this.limit('reg' + await this.ip(), 20, 864e5, 'Too many new accounts from this connection today.');
+    const t = await this.one('SELECT email,handle FROM users WHERE email=? OR handle=?', email, handle);
+    if (t) no(409, t.email === email ? 'That email already has an account. Sign in instead.' : 'That username is taken');
+    const id = rid(), salt = rid(16);
+    try { await this.db.batch([this.q('INSERT INTO users(id,email,handle,name,agreed,created) VALUES(?,?,?,?,1,?)', id, email, handle, name, now()), this.q('INSERT INTO logins(uid,salt,hash) VALUES(?,?,?)', id, salt, await sha(salt + p))]); }
+    catch { no(409, 'That email or username is taken'); }
+    return this.session(id);
   }
-  async verify() {
-    const b = await this.body(), email = str(b.email, 200, 'Email', true).toLowerCase(), code = str(b.code, 12, 'Code', true).replace(/\D/g, '');
-    // count the try first, so parallel guesses can't share one attempt
-    const c = await this.one('UPDATE codes SET tries=tries+1 WHERE email=? AND exp>? AND tries<5 RETURNING *', email, now());
-    if (!c || (await sha(c.salt + code)) !== c.hash) no(400, 'That code is wrong or has expired');
-    await this.run('DELETE FROM codes WHERE email=?', email);
-    let u = await this.one('SELECT * FROM users WHERE email=?', email);
+  async login() {
+    const b = await this.body(), email = this.mailIn(b.email), p = this.pass(b.pass), ip = await this.ip();
+    await this.limit('li' + ip + email, 10, 36e5); await this.limit('le' + email, 60, 36e5); await this.limit('lp' + ip, 100, 36e5);
+    const u = await this.one('SELECT u.id,u.banned,l.salt,l.hash FROM users u LEFT JOIN logins l ON l.uid=u.id WHERE u.email=?', email);
     if (u?.banned) no(403, 'This account has been closed');
-    if (!u) { await this.run('INSERT INTO users(id,email,created) VALUES(?,?,?)', rid(), email, now()); u = await this.one('SELECT * FROM users WHERE email=?', email); }
-    const tok = rid(32); await this.run('INSERT INTO sessions VALUES(?,?,?)', await sha(tok), u.id, now() + 90 * 864e5);
-    return json({ ok: 1, profile: !!u.handle }, 200, { 'set-cookie': this.cookie(tok, 90 * 86400) });
+    if (!u?.salt || (await sha(u.salt + p)) !== u.hash) no(400, 'Wrong email or password');
+    return this.session(u.id);
+  }
+  async setPass(uid, p) { const salt = rid(16); await this.db.batch([this.q('UPDATE logins SET salt=?,hash=?,reset=NULL,rexp=NULL WHERE uid=?', salt, await sha(salt + p), uid), this.q('DELETE FROM sessions WHERE uid=?', uid)]); return this.session(uid); }
+  async password() {
+    const u = this.need(), b = await this.body(), p = this.pass(b.pass); await this.limit('pw' + u.id, 10, 36e5);
+    const l = await this.one('SELECT salt,hash FROM logins WHERE uid=?', u.id); if ((await sha(l.salt + this.pass(b.old))) !== l.hash) no(400, 'Your current password is wrong');
+    return this.setPass(u.id, p);
+  }
+  async reset() { // with a one-time code the site owner hands out
+    const b = await this.body(), email = this.mailIn(b.email), p = this.pass(b.pass), code = str(b.code, 20, 'Reset code', true).toUpperCase().replace(/[^0-9A-F]/g, '');
+    await this.limit('rs' + await this.ip(), 20, 36e5);
+    const l = await this.one('UPDATE logins SET tries=tries+1 WHERE uid=(SELECT id FROM users WHERE email=? AND banned=0) AND reset IS NOT NULL AND rexp>? AND tries<10 RETURNING uid,reset', email, now());
+    if (!l || (await sha(l.uid + code)) !== l.reset) no(400, 'That code is wrong or has expired');
+    return this.setPass(l.uid, p);
+  }
+  async unlock() {
+    const u = this.need(), k = str((await this.body()).key, 200, 'Admin key', true), real = await this.keyHash(); if (!real) no(503, 'ADMIN_KEY isn’t set, or is shorter than 16 characters');
+    await this.limit('ak' + await this.ip(), 8, 36e5); if ((await sha('admin' + k)) !== real) no(403, 'That key is wrong');
+    await this.run('UPDATE logins SET adm=? WHERE uid=?', real, u.id); return json({ ok: 1 });
   }
   async out() { if (this.tok) await this.run('DELETE FROM sessions WHERE hash=?', this.tok); return json({ ok: 1 }, 200, { 'set-cookie': this.cookie('', 0) }); }
 
@@ -153,9 +169,7 @@ class Api {
   }
   async putMe() {
     if (!this.me) no(401, 'Sign in first');
-    const b = await this.body(), name = str(b.name, 40, 'Pen name', true), bio = str(b.bio, 600, 'Bio'), handle = str(b.handle, 24, 'Username', true).toLowerCase().replace(/^@/, '');
-    if (!/^[a-z0-9_]{3,24}$/.test(handle) || /^(admin|flip_?pdf|support|moderator|official)$/.test(handle)) no(400, 'Pick a username of 3–24 letters, numbers or _');
-    if (!this.me.agreed && b.agree !== true) no(400, 'Please confirm your age and accept the rules');
+    const b = await this.body(), { name, handle } = this.names(b), bio = str(b.bio, 600, 'Bio');
     const t = await this.one('SELECT id FROM users WHERE handle=? AND id<>?', handle, this.me.id); if (t) no(409, 'That username is taken');
     let av = this.me.avatar;
     if (b.avatar) { const old = av; av = await this.store(b.avatar, { pub: 1 }); if (old) await this.run('DELETE FROM images WHERE id=? AND uid=?', old, this.me.id); }
@@ -170,7 +184,7 @@ class Api {
   async wipe(u) {
     const mine = 'IN (SELECT id FROM works WHERE uid=?1)', s = (q) => this.q(q, u);
     await this.db.batch([s(`DELETE FROM marks WHERE uid=?1 OR target=?1 OR target ${mine} OR target IN (SELECT id FROM chapters WHERE uid=?1) OR target IN (SELECT id FROM reviews WHERE uid=?1 OR work ${mine})`), s(`DELETE FROM reviews WHERE uid=?1 OR work ${mine}`), s(`DELETE FROM comments WHERE uid=?1 OR work ${mine}`),
-      s('DELETE FROM reports WHERE uid=?1'), s('DELETE FROM images WHERE uid=?1'), s('DELETE FROM chapters WHERE uid=?1'), s('DELETE FROM works WHERE uid=?1'), s('DELETE FROM sessions WHERE uid=?1')]);
+      s('DELETE FROM reports WHERE uid=?1'), s('DELETE FROM images WHERE uid=?1'), s('DELETE FROM chapters WHERE uid=?1'), s('DELETE FROM works WHERE uid=?1'), s('DELETE FROM sessions WHERE uid=?1'), s('DELETE FROM logins WHERE uid=?1')]);
   }
 
   /* ---------- pictures ---------- */
@@ -405,6 +419,17 @@ class Api {
     const t = now();
     await this.db.batch([this.q("UPDATE chapters SET status='live',note=NULL,published=? WHERE id=?", t, id), this.q('UPDATE images SET pub=1 WHERE chapter=? OR id=?', id, c.cover || ''), this.q("UPDATE works SET status='live',note=NULL,updated=?1,published=COALESCE(published,?1) WHERE id=?2", t, c.work)]);
     return json({ ok: 1 });
+  }
+  async people() {
+    const q = str(this.url.searchParams.get('q'), 60, 'Search'), l = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
+    return json({ people: await this.all(`SELECT u.id,u.name,u.handle,u.email,u.avatar,u.banned,u.created,(SELECT COUNT(*) FROM works w WHERE w.uid=u.id) works,(SELECT COUNT(*) FROM reviews r WHERE r.uid=u.id)+(SELECT COUNT(*) FROM comments c WHERE c.uid=u.id) posts,u.id=?2 you FROM users u WHERE u.name LIKE ?1 ESCAPE '\\' OR u.handle LIKE ?1 ESCAPE '\\' OR u.email LIKE ?1 ESCAPE '\\' ORDER BY u.created DESC LIMIT 100`, l, this.me.id) });
+  }
+  async person() {
+    const b = await this.body(), u = await this.one('SELECT id,banned FROM users WHERE id=?', String(b.id)); if (!u) no(404, 'Not found');
+    if (b.do === 'ban') { await this.ban(u.id); return json({ ok: 1 }); }
+    if (b.do === 'forget' && u.banned) { await this.run('DELETE FROM users WHERE id=?', u.id); return json({ ok: 1 }); }
+    if (b.do === 'reset' && !u.banned) { const code = rid(5).toUpperCase(); await this.run('UPDATE logins SET reset=?,rexp=?,tries=0 WHERE uid=?', await sha(u.id + code), now() + 2 * 864e5, u.id); return json({ code }); }
+    no(400, 'Bad request');
   }
   async takeDown() {
     const b = await this.body(), id = String(b.id);
